@@ -1,0 +1,413 @@
+===============================================================================
+BUNDLED OPEN-SOURCE FONTS — COPYRIGHT & LICENSE NOTICES
+===============================================================================
+
+The font files shipped in this directory (`assets/fonts/` in `dsh-reversume`,
+and `fonts/` in exported standalone Typst resume bundles) are unmodified
+original releases of open-source typefaces distributed as independent artistic
+font assets for Typst document compilation.
+
+-------------------------------------------------------------------------------
+1. Source Han Serif / Source Han Serif SC (思源宋体)
+-------------------------------------------------------------------------------
+Files:
+  - SourceHanSerifSC-Regular.otf (Version 2.003)
+    Copyright: © 2017-2024 Adobe (http://www.adobe.com/),
+               with Reserved Font Name 'Source'.
+  - SourceHanSerif-Bold.ttc (Version 1.001)
+    Copyright: Copyright © 2017 Adobe Systems Incorporated (http://www.adobe.com/),
+               with Reserved Font Name 'Source'.
+Designers:
+  Ryoko NISHIZUKA 西塚涼子 (kana & ideographs); Frank Grießhammer (Latin, Greek
+  & Cyrillic); Wenlong ZHANG 张文龙 (bopomofo); Sandoll Communications
+  산돌커뮤니케이션, Soohyun PARK 박수현, Yejin WE 위예진 & Donghoon HAN 한동훈
+  (hangul elements, letters & syllables).
+Upstream: https://github.com/adobe-fonts/source-han-serif
+License : SIL Open Font License, Version 1.1 (see Section A below)
+
+-------------------------------------------------------------------------------
+2. Noto Serif
+-------------------------------------------------------------------------------
+Files:
+  - NotoSerif-Regular.ttf (Version 2.004)
+  - NotoSerif-Bold.ttf    (Version 2.004)
+Copyright: Copyright 2015 Google LLC. All Rights Reserved.
+Upstream : https://github.com/notofonts/latin-greek-cyrillic
+           https://fonts.google.com/noto/specimen/Noto+Serif
+License  : SIL Open Font License, Version 1.1 (see Section A below)
+
+-------------------------------------------------------------------------------
+3. Font Awesome 6 Free Solid
+-------------------------------------------------------------------------------
+Files:
+  - FontAwesome6.otf (Font Awesome 6 Free Solid, Version 6.4.0)
+Copyright: Copyright (c) Fonticons, Inc. / Font Awesome (https://fontawesome.com)
+Upstream : https://github.com/FortAwesome/Font-Awesome
+           https://fontawesome.com/license/free
+License  : SIL Open Font License, Version 1.1 (applies to all Font Awesome Free
+           font files; see Section A below)
+
+-------------------------------------------------------------------------------
+4. TeX Gyre Pagella
+-------------------------------------------------------------------------------
+Files:
+  - texgyrepagella-regular.otf    (Version 2.501)
+  - texgyrepagella-bold.otf       (Version 2.501)
+  - texgyrepagella-italic.otf     (Version 2.501)
+  - texgyrepagella-bolditalic.otf (Version 2.501)
+Copyright: Copyright 2006-2018 for TeX Gyre extensions by B. Jackowski,
+           J.M. Nowacki, et al. (on behalf of TeX USERS GROUPS).
+           Vietnamese characters were added by Han The Thanh.
+Upstream : https://www.gust.org.pl/projects/e-foundry/tex-gyre/pagella
+           https://ctan.org/pkg/tex-gyre-pagella
+License  : GUST Font License, Version 1.0 (incorporating the LaTeX Project
+           Public License, Version 1.3c or later; see Section B below)
+
+
+===============================================================================
+SECTION A: SIL OPEN FONT LICENSE Version 1.1
+===============================================================================
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+https://openfontlicense.org
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+
+
+===============================================================================
+SECTION B: GUST FONT LICENSE Version 1.0 & LPPL Version 1.3c
+===============================================================================
+
+% This is version 1.0, dated 22 June 2009, of the GUST Font License.
+% (GUST is the Polish TeX Users Group, http://www.gust.org.pl)
+%
+% For the most recent version of this license see
+% http://www.gust.org.pl/fonts/licenses/GUST-FONT-LICENSE.txt
+% or
+% http://tug.org/fonts/licenses/GUST-FONT-LICENSE.txt
+%
+% This work may be distributed and/or modified under the conditions
+% of the LaTeX Project Public License, either version 1.3c of this
+% license or (at your option) any later version.
+%
+% Please also observe the following clause:
+% 1) it is requested, but not legally required, that derived works be
+%    distributed only after changing the names of the fonts comprising this
+%    work and given in an accompanying "manifest", and that the files
+%    comprising the Work, as listed in the manifest, also be given new names.
+%    Any exceptions to this request are also given in the manifest.
+%
+%    We recommend the manifest be given in a separate file named
+%    MANIFEST-<fontid>.txt, where <fontid> is some unique identification of
+%    the font family. If a separate "readme" file accompanies the Work, we
+%    recommend a name of the form README-<fontid>.txt.
+%
+% The latest version of the LaTeX Project Public License is in
+% http://www.latex-project.org/lppl.txt and version 1.3c or later
+% is part of all distributions of LaTeX version 2006/05/20 or later.
+
+-----------------------------------------------------------
+The LaTeX Project Public License (LPPL) — Version 1.3c  2006-05-20
+-----------------------------------------------------------
+
+Copyright 1999 2002-2006 LaTeX3 Project
+    Everyone is allowed to distribute verbatim copies of this
+    license document, but modification of it is not allowed.
+
+PREAMBLE
+========
+
+The LaTeX Project Public License (LPPL) is the primary license under
+which the LaTeX kernel and the base LaTeX packages are distributed.
+
+You may use this license for any work of which you hold the copyright
+and which you wish to distribute.  This license may be particularly
+suitable if your work is TeX-related (such as a LaTeX package), but
+it is written in such a way that you can use it even if your work is
+unrelated to TeX.
+
+The section `WHETHER AND HOW TO DISTRIBUTE WORKS UNDER THIS LICENSE',
+below, gives instructions, examples, and recommendations for authors
+who are considering distributing their works under this license.
+
+This license gives conditions under which a work may be distributed
+and modified, as well as conditions under which modified versions of
+that work may be distributed.
+
+We, the LaTeX3 Project, believe that the conditions below give you
+the freedom to make and distribute modified versions of your work
+that conform with whatever technical specifications you wish while
+maintaining the availability, integrity, and reliability of
+that work.  If you do not see how to achieve your goal while
+meeting these conditions, then read the document `cfgguide.tex'
+and `modguide.tex' in the base LaTeX distribution for suggestions.
+
+DEFINITIONS
+===========
+
+In this license document the following terms are used:
+
+`Work'
+Any work being distributed under this License.
+
+`Derived Work'
+Any work that under any applicable law is derived from the Work.
+
+`Modification'
+Any procedure that produces a Derived Work under any applicable
+law -- for example, the production of a file containing an
+original file associated with the Work or a significant portion of
+such a file, either verbatim or with modifications and/or
+translated into another language.
+
+`Modify'
+To apply any procedure that produces a Derived Work under any
+applicable law.
+
+`Distribution'
+Making copies of the Work available from one person to another, in
+whole or in part.  Distribution includes (but is not limited to)
+making any electronic components of the Work accessible by
+file transfer protocols such as FTP or HTTP or by shared file
+systems such as Sun's Network File System (NFS).
+
+`Compiled Work'
+A version of the Work that has been processed into a form where it
+is directly usable on a computer system.  This processing may
+include using installation facilities provided by the Work,
+transformations of the Work, copying of components of the Work, or
+other activities.  Note that modification of any installation
+facilities provided by the Work constitutes modification of the Work.
+
+`Current Maintainer'
+A person or persons nominated as such within the Work.  If there is
+no such explicit nomination then it is the `Copyright Holder' under
+any applicable law.
+
+`Base Interpreter'
+A program or process that is normally needed for running or
+interpreting a part or the whole of the Work.
+
+A Base Interpreter may depend on external components but these
+are not considered part of the Base Interpreter provided that each
+external component clearly identifies itself whenever it is used
+interactively.  Unless explicitly specified when applying the
+license to the Work, the only applicable Base Interpreter is a
+`LaTeX-Format' or in the case of files belonging to the
+`LaTeX-format' a program implementing the `TeX language'.
+
+CONDITIONS ON DISTRIBUTION AND MODIFICATION
+===========================================
+
+1.  Activities other than distribution and/or modification of the Work
+are not covered by this license; they are outside its scope.  In
+particular, the act of running the Work is not restricted and no
+requirements are made concerning any offers of support for the Work.
+
+2.  You may distribute a complete, unmodified copy of the Work as you
+received it.  Distribution of only part of the Work is considered
+modification of the Work, and no right to distribute such a Derived
+Work may be assumed under the terms of this clause.
+
+3.  You may distribute a Compiled Work that has been generated from a
+complete, unmodified copy of the Work as distributed under Clause 2
+above, as long as that Compiled Work is distributed in such a way that
+the recipients may install the Compiled Work on their system exactly
+as it would have been installed if they generated a Compiled Work
+directly from the Work.
+
+4.  If you are the Current Maintainer of the Work, you may, without
+restriction, modify the Work, thus creating a Derived Work.  You may
+also distribute the Derived Work without restriction, including
+Compiled Works generated from the Derived Work.  Derived Works
+distributed in this manner by the Current Maintainer are considered to
+be updated versions of the Work.
+
+5.  If you are not the Current Maintainer of the Work, you may modify
+your copy of the Work, thus creating a Derived Work based on the Work,
+and compile this Derived Work, thus creating a Compiled Work based on
+the Derived Work.
+
+6.  If you are not the Current Maintainer of the Work, you may
+distribute a Derived Work provided the following conditions are met
+for every component of the Work unless that component clearly states
+in the copyright notice that it is exempt from that condition.  Only
+the Current Maintainer is allowed to add such statements of exemption
+to a component of the Work.
+
+  a. If a component of this Derived Work can be a direct replacement
+     for a component of the Work when that component is used with the
+     Base Interpreter, then, wherever this component of the Work
+     identifies itself to the user when used interactively with that
+     Base Interpreter, the replacement component of this Derived Work
+     clearly and unambiguously identifies itself as a modified version
+     of this component to the user when used interactively with that
+     Base Interpreter.
+
+  b. Every component of the Derived Work contains prominent notices
+     detailing the nature of the changes to that component, or a
+     prominent reference to another file that is distributed as part
+     of the Derived Work and that contains a complete and accurate log
+     of the changes.
+
+  c. No information in the Derived Work implies that any persons,
+     including (but not limited to) the authors of the original version
+     of the Work, provide any support, including (but not limited to)
+     the reporting and handling of errors, to recipients of the
+     Derived Work unless those persons have stated explicitly that
+     they do provide such support for the Derived Work.
+
+  d. You distribute at least one of the following with the Derived Work:
+
+       1. A complete, unmodified copy of the Work;
+          if your distribution of a modified component is made by
+          offering access to copy the modified component from a
+          designated place, then offering equivalent access to copy
+          the Work from the same or some similar place meets this
+          condition, even though third parties are not compelled to
+          copy the Work along with the modified component;
+
+       2. Information that is sufficient to obtain a complete,
+          unmodified copy of the Work.
+
+7.  If you are not the Current Maintainer of the Work, you may
+distribute a Compiled Work generated from a Derived Work, as long as
+the Derived Work is distributed to all recipients of the Compiled
+Work, and as long as the conditions of Clause 6, above, are met with
+regard to the Derived Work.
+
+8.  The conditions above are not intended to prohibit, and hence do not
+apply to, the modification, by any method, of any component so that it
+becomes identical to an updated version of that component of the Work as
+it is distributed by the Current Maintainer under Clause 4, above.
+
+9.  Distribution of the Work or any Derived Work in an alternative
+format, where the Work or that Derived Work (in whole or in part) is
+then produced by applying some process to that format, does not relax or
+nullify any sections of this license as they pertain to the results of
+applying that process.
+
+10. a. A Derived Work may be distributed under a different license
+       provided that license itself honors the conditions listed in
+       Clause 6 above, in regard to the Work, though it does not have
+       to honor the rest of the conditions in this license.
+
+    b. If a Derived Work is distributed under a different license, that
+       Derived Work must provide sufficient documentation as part of
+       itself to allow each recipient of that Derived Work to honor the
+       restrictions in Clause 6 above, concerning changes from the Work.
+
+11. This license places no restrictions on works that are unrelated to
+the Work, nor does this license place any restrictions on aggregating
+such works with the Work by any means.
+
+12. Nothing in this license is intended to, or may be used to, prevent
+complete compliance by all parties with all applicable laws.
+
+NO WARRANTY
+===========
+
+There is no warranty for the Work.  Except when otherwise stated in
+writing, the Copyright Holder provides the Work `as is', without
+warranty of any kind, either expressed or implied, including, but not
+limited to, the implied warranties of merchantability and fitness for a
+particular purpose.  The entire risk as to the quality and performance
+of the Work is with you.  Should the Work prove defective, you assume
+the cost of all necessary servicing, repair, or correction.
+
+In no event unless required by applicable law or agreed to in writing
+will The Copyright Holder, or any author named in the components of the
+Work, or any other party who may distribute and/or modify the Work as
+permitted above, be liable to you for damages, including any general,
+special, incidental or consequential damages arising out of any use of
+the Work or out of inability to use the Work (including, but not limited
+to, loss of data, data being rendered inaccurate, or losses sustained by
+anyone as a result of any failure of the Work to operate with any other
+programs), even if the Copyright Holder or said author or said other
+party has been advised of the possibility of such damages.

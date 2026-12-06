@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="460" viewBox="0 0 1200 460"
+     role="img" aria-labelledby="wf-title wf-desc">
+  <title id="wf-title">dsh-reversume 逆向简历全链路工作流</title>
+  <desc id="wf-desc">四阶段逆向简历闭环：01 分池建档（练兵池与保护池），02 三大专家协同深挖与双档经历库沉淀，03 Typst 编译器硬门禁单页收敛，04 隐私脱敏与多格式交付。</desc>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#4176e6"/>
+    </marker>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#61666b"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Canvas -->
+  <rect x="0.75" y="0.75" width="1198.5" height="458.5" rx="20" fill="#f5f6f7" stroke="#d8dce3" stroke-width="1.5"/>
+
+  <!-- Header Row -->
+  <g transform="translate(44 36)">
+    <text x="0" y="24" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="28" font-weight="800" fill="#0f1115">逆向闭环工作流：从 JD 到严格单页 Typst 简历</text>
+    <text x="0" y="52" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" fill="#61666b">以真实 JD 为起点、零捏造经历库为底座、编译器硬门禁为终点，避免盲投大厂与排版失控</text>
+  </g>
+
+  <!-- 4-Column Stage Grid -->
+  <!-- Stage 1: 分池建档 (x=44, w=252) -->
+  <g id="stage-1" transform="translate(44 114)">
+    <rect width="252" height="248" rx="14" fill="#ffffff" stroke="#d8dce3" stroke-width="1.25"/>
+    <rect x="16" y="16" width="52" height="28" rx="6" fill="#e4edfd"/>
+    <text x="42" y="36" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="800" fill="#1e5a85">01</text>
+    <text x="78" y="36" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="22" font-weight="700" fill="#0f1115">分池建档</text>
+
+    <line x1="16" y1="56" x2="236" y2="56" stroke="#ebeef2" stroke-width="1.25"/>
+
+    <text x="16" y="84" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="18" font-weight="600" fill="#1f2937">两步采集档案与首份 JD</text>
+    <text x="16" y="110" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="17" fill="#61666b">支持导入 PDF / DOCX / MD</text>
+
+    <!-- Two Pool Pills -->
+    <rect x="16" y="128" width="220" height="46" rx="8" fill="#f0fdf4" stroke="#bbf7d0" stroke-width="1"/>
+    <text x="28" y="157" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="18" font-weight="700" fill="#15803d">练兵池</text>
+    <text x="224" y="157" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="15.5" fill="#166534">试水 · 刷面经</text>
+
+    <rect x="16" y="184" width="220" height="46" rx="8" fill="#fffbeb" stroke="#fde68a" stroke-width="1"/>
+    <text x="28" y="213" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="18" font-weight="700" fill="#b45309">保护池</text>
+    <text x="224" y="213" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="15.5" fill="#92400e">大厂 · 冷却熔断</text>
+  </g>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="296" y1="238" x2="328" y2="238" stroke="#4176e6" stroke-width="2.2" marker-end="url(#arrow)"/>
+
+  <!-- Stage 2: 三专家协同 (x=332, w=292) -->
+  <g id="stage-2" transform="translate(332 114)">
+    <rect width="292" height="248" rx="14" fill="#ffffff" stroke="#4176e6" stroke-width="1.5"/>
+    <rect x="16" y="16" width="52" height="28" rx="6" fill="#4176e6"/>
+    <text x="42" y="36" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="800" fill="#ffffff">02</text>
+    <text x="78" y="36" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="22" font-weight="700" fill="#0f1115">三专家 Copilot</text>
+
+    <line x1="16" y1="56" x2="276" y2="56" stroke="#ebeef2" stroke-width="1.25"/>
+
+    <!-- Expert 1 -->
+    <rect x="16" y="68" width="260" height="50" rx="8" fill="#f9fafb" stroke="#e5e7eb" stroke-width="1"/>
+    <text x="28" y="90" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="18" font-weight="700" fill="#1e5a85">评估专家</text>
+    <text x="108" y="90" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" fill="#61666b">advisor</text>
+    <text x="28" y="110" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="15.5" fill="#4b5563">方向探索 · JD 差距 · 路线规划</text>
+
+    <!-- Expert 2 -->
+    <rect x="16" y="126" width="260" height="50" rx="8" fill="#f9fafb" stroke="#e5e7eb" stroke-width="1"/>
+    <text x="28" y="148" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="18" font-weight="700" fill="#b45309">拷问专家</text>
+    <text x="108" y="148" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" fill="#61666b">grill</text>
+    <text x="28" y="168" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="15.5" fill="#4b5563">单题深挖 · 零捏造 STAR 要点</text>
+
+    <!-- Expert 3 -->
+    <rect x="16" y="184" width="260" height="50" rx="8" fill="#f9fafb" stroke="#e5e7eb" stroke-width="1"/>
+    <text x="28" y="206" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="18" font-weight="700" fill="#15803d">修改专家</text>
+    <text x="108" y="206" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" fill="#61666b">editor</text>
+    <text x="28" y="226" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="15.5" fill="#4b5563">精选经历库 · 生成定制 .typ</text>
+  </g>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="624" y1="238" x2="656" y2="238" stroke="#4176e6" stroke-width="2.2" marker-end="url(#arrow)"/>
+
+  <!-- Stage 3: Typst 编译硬门禁 (x=660, w=256) -->
+  <g id="stage-3" transform="translate(660 114)">
+    <rect width="256" height="248" rx="14" fill="#ffffff" stroke="#d8dce3" stroke-width="1.25"/>
+    <rect x="16" y="16" width="52" height="28" rx="6" fill="#dcfce7"/>
+    <text x="42" y="36" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="800" fill="#15803d">03</text>
+    <text x="78" y="36" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="22" font-weight="700" fill="#0f1115">编译硬门禁</text>
+
+    <line x1="16" y1="56" x2="240" y2="56" stroke="#ebeef2" stroke-width="1.25"/>
+
+    <rect x="16" y="68" width="224" height="34" rx="7" fill="#0f1115"/>
+    <text x="28" y="90" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#7aaaff">reversume_write_typst</text>
+
+    <!-- Gate Checks -->
+    <g transform="translate(16 116)">
+      <circle cx="8" cy="10" r="5" fill="#dc2626"/>
+      <text x="22" y="16" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="17" fill="#1f2937">拦截 **bold** 与裸 @ 报错</text>
+
+      <circle cx="8" cy="44" r="5" fill="#16a34a"/>
+      <text x="22" y="50" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="17" fill="#1f2937">校验严格 1 页不溢出</text>
+
+      <circle cx="8" cy="78" r="5" fill="#4176e6"/>
+      <text x="22" y="84" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="17" fill="#1f2937">收敛 85%–95% 饱满度</text>
+
+      <text x="0" y="114" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="15" fill="#61666b">报错打回重试，禁止带病落盘</text>
+    </g>
+  </g>
+
+  <!-- Arrow 3 -> 4 -->
+  <line x1="916" y1="238" x2="948" y2="238" stroke="#4176e6" stroke-width="2.2" marker-end="url(#arrow)"/>
+
+  <!-- Stage 4: 实时预览与交付 (x=952, w=204) -->
+  <g id="stage-4" transform="translate(952 114)">
+    <rect width="204" height="248" rx="14" fill="#ffffff" stroke="#d8dce3" stroke-width="1.25"/>
+    <rect x="16" y="16" width="52" height="28" rx="6" fill="#e4edfd"/>
+    <text x="42" y="36" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="800" fill="#1e5a85">04</text>
+    <text x="78" y="36" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="22" font-weight="700" fill="#0f1115">多端交付</text>
+
+    <line x1="16" y1="56" x2="188" y2="56" stroke="#ebeef2" stroke-width="1.25"/>
+
+    <g transform="translate(16 68)">
+      <rect x="0" y="0" width="172" height="35" rx="8" fill="#f5f6f7" stroke="#e5e7eb"/>
+      <text x="14" y="23" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="17" font-weight="600" fill="#0f1115">毫秒级 SVG 预览</text>
+
+      <rect x="0" y="44" width="172" height="35" rx="8" fill="#f5f6f7" stroke="#e5e7eb"/>
+      <text x="14" y="67" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="17" font-weight="600" fill="#0f1115">一键 #redact 脱敏</text>
+
+      <rect x="0" y="88" width="172" height="35" rx="8" fill="#f5f6f7" stroke="#e5e7eb"/>
+      <text x="14" y="111" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="17" font-weight="600" fill="#0f1115">导出高清 PDF</text>
+
+      <rect x="0" y="132" width="172" height="35" rx="8" fill="#e4edfd" stroke="#bfd4fa"/>
+      <text x="14" y="155" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="17" font-weight="700" fill="#1e5a85">.typ + 字体工程包</text>
+    </g>
+  </g>
+
+  <!-- Bottom Shared Data Layer: Local .reversume/ Workspace & Dual-Tier XP Lib -->
+  <g id="data-layer" transform="translate(44 382)">
+    <rect width="1112" height="52" rx="10" fill="#ffffff" stroke="#d8dce3" stroke-width="1.25"/>
+    <rect x="14" y="11" width="166" height="30" rx="6" fill="#0f1115"/>
+    <text x="97" y="31" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#ffffff">.reversume/ 底座</text>
+
+    <text x="198" y="32" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="17" font-weight="600" fill="#1f2937">双档经历库 XP Lib（原始背景 experience + 量化要点 bullet）</text>
+    <text x="694" y="32" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="17" fill="#61666b">·  多版本简历矩阵  ·  投递看板</text>
+  </g>
+</svg>

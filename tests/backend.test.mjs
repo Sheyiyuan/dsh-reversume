@@ -1,0 +1,611 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import http from "node:http";
+import { execFileSync } from "node:child_process";
+import { unzipSync } from "fflate";
+import * as esbuild from "esbuild";
+
+import {
+  createReversumeServices,
+  registerReversumeRoutes,
+  PACKAGE_ROOT,
+} from "../lib/index.js";
+
+async function loadSharedPlaceholders() {
+  const res = await esbuild.build({
+    entryPoints: [path.join(PACKAGE_ROOT, "src", "shared", "placeholders.ts")],
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "node",
+    target: "node20",
+  });
+  const url = `data:text/javascript;base64,${Buffer.from(res.outputFiles[0].text, "utf8").toString("base64")}`;
+  return import(url);
+}
+
+const TYPST_BIN = process.env.TYPST_BIN || "typst";
+
+test("TypstEngine compiles starter-cn.typ, enforces anti-Markdown/email hard checks, detects 2-page overflow, redacts, and exports standalone zip", async () => {
+  const services = createReversumeServices(PACKAGE_ROOT);
+  const starterPath = path.join(PACKAGE_ROOT, "assets", "typst", "starter-cn.typ");
+  const starterCode = fs.readFileSync(starterPath, "utf8");
+
+  // 1. Valid 1-page starter compilation
+  const okReport = await services.typstEngine.compile(starterCode);
+  assert.equal(okReport.ok, true, `Expected starter-cn.typ to compile cleanly: ${JSON.stringify(okReport.diagnostics)}`);
+  assert.equal(okReport.pageCount, 1);
+  assert.ok(
+    okReport.fillRatio >= 0.7 && okReport.fillRatio <= 0.99,
+    `Expected realistic 1-page fillRatio in [0.7, 0.99], got ${okReport.fillRatio}`,
+  );
+  assert.equal(okReport.svgs.length, 1);
+  assert.ok(okReport.svgs[0].includes("<svg"));
+  assert.ok(okReport.svgs[0].includes("138-0000-0000"));
+  assert.ok(okReport.pdfBytes && okReport.pdfBytes.byteLength > 5000);
+  const pdfHeader = Buffer.from(okReport.pdfBytes.subarray(0, 5)).toString("latin1");
+  assert.equal(pdfHeader, "%PDF-");
+
+  // 2. Redact mode masks personal phone & email
+  const { STARTER_PERSONA } = await loadSharedPlaceholders();
+  const redactedReport = await services.typstEngine.compile(starterCode, {
+    redactOverride: true,
+  });
+  assert.equal(redactedReport.ok, true);
+  assert.ok(!redactedReport.svgs[0].includes(STARTER_PERSONA.phone), "Phone should be masked in redact mode");
+  assert.ok(!redactedReport.svgs[0].includes(STARTER_PERSONA.email), "Email should be masked in redact mode");
+  assert.ok(redactedReport.svgs[0].includes("███"), "Mask block should appear in redact mode");
+
+  // 3. Rejects Markdown `**加粗**` with line number + Chinese hint
+  const badMd = '#import "style.typ": *\n= 测试\n- **错误的Markdown加粗** 内容\n';
+  const mdReport = await services.typstEngine.compile(badMd);
+  assert.equal(mdReport.ok, false);
+  assert.ok(mdReport.diagnostics.length > 0);
+  assert.equal(mdReport.diagnostics[0].line, 3);
+  assert.ok(mdReport.diagnostics[0].hintZh && mdReport.diagnostics[0].hintZh.includes("单星号"));
+
+  // 4. Rejects unescaped email `test@163.com` with line number + Chinese hint
+  const badEmail = '#import "style.typ": *\n= 测试\n邮箱：test@163.com\n';
+  const emailReport = await services.typstEngine.compile(badEmail);
+  assert.equal(emailReport.ok, false);
+  assert.ok(emailReport.diagnostics.length > 0);
+  assert.equal(emailReport.diagnostics[0].line, 3);
+  assert.ok(emailReport.diagnostics[0].hintZh && emailReport.diagnostics[0].hintZh.includes("\\@"));
+
+  // 5. Detects 2-page overflow accurately
+  const overflowCode = `${starterCode}\n\n== #fa[#star] 补充经历\n#lorem(320)\n`;
+  const overReport = await services.typstEngine.compile(overflowCode);
+  assert.equal(overReport.ok, true);
+  assert.equal(overReport.pageCount, 2);
+  assert.ok(overReport.fillRatio > 1, `Expected fillRatio > 1 on overflow, got ${overReport.fillRatio}`);
+  assert.ok(overReport.overflowPt > 10, `Expected overflowPt > 10, got ${overReport.overflowPt}`);
+  assert.equal(overReport.svgs.length, 2);
+
+  // 6. Export standalone .typ zip bundle & verify standalone compilation
+  const zipBytes = await services.typstEngine.exportBundleZip("v0.2-standalone", starterCode);
+  assert.ok(zipBytes.byteLength > 100_000);
+  const unzipped = unzipSync(zipBytes);
+  assert.ok("v0.2-standalone.typ" in unzipped);
+  assert.ok("style.typ" in unzipped);
+  assert.ok("fontawesome.typ" in unzipped);
+  const fontKeys = Object.keys(unzipped).filter((k) => k.startsWith("fonts/"));
+  assert.ok(fontKeys.length >= 4, `Expected bundled fonts in zip, got ${fontKeys}`);
+
+  if (fs.existsSync(TYPST_BIN)) {
+    const tmpZipDir = fs.mkdtempSync(path.join(os.tmpdir(), "reversume-zip-test-"));
+    try {
+      for (const [relPath, bytes] of Object.entries(unzipped)) {
+        const dest = path.join(tmpZipDir, relPath);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, bytes);
+      }
+      const outPdf = path.join(tmpZipDir, "out.pdf");
+      execFileSync(TYPST_BIN, [
+        "compile",
+        "--ignore-system-fonts",
+        "--font-path",
+        path.join(tmpZipDir, "fonts"),
+        path.join(tmpZipDir, "v0.2-standalone.typ"),
+        outPdf,
+      ]);
+      assert.ok(fs.existsSync(outPdf) && fs.statSync(outPdf).size > 5000);
+    } finally {
+      fs.rmSync(tmpZipDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("DocumentImporter extracts dynamically compiled PDF fixture into two-tier XP Lib (merge & snapshot modes) and compiles snapshot", async () => {
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), "reversume-import-test-"));
+  try {
+    const services = createReversumeServices(PACKAGE_ROOT);
+    const store = services.resolveWorkspace(tmpWs);
+
+    // Dynamically generate a realistic fictional PDF fixture in /tmp via TypstEngine.compile()
+    const starterPath = path.join(PACKAGE_ROOT, "assets", "typst", "starter-cn.typ");
+    const starterCode = fs.readFileSync(starterPath, "utf8");
+    const compiledFixture = await services.typstEngine.compile(starterCode);
+    assert.equal(compiledFixture.ok, true);
+    assert.ok(compiledFixture.pdfBytes && compiledFixture.pdfBytes.byteLength > 5000);
+    const { STARTER_PERSONA } = await loadSharedPlaceholders();
+    const samplePdfPath = path.join(tmpWs, "starter-sample.pdf");
+    fs.writeFileSync(samplePdfPath, compiledFixture.pdfBytes);
+
+    // 1. Merge mode on dynamically generated sample PDF
+    const mergeRes = await services.importer.importIntoStore(store, {
+      filePath: samplePdfPath,
+      mode: "merge",
+    });
+
+    assert.equal(mergeRes.format, "pdf");
+    assert.ok(mergeRes.rawText.includes(STARTER_PERSONA.school));
+    assert.ok(mergeRes.experiences.length >= 6, `Expected >= 6 experiences, got ${mergeRes.experiences.length}`);
+    assert.ok(mergeRes.bullets.length >= 6, `Expected >= 6 STAR bullets, got ${mergeRes.bullets.length}`);
+
+    const profile = store.readProfile();
+    assert.equal(profile.name, STARTER_PERSONA.name);
+    assert.equal(profile.school, STARTER_PERSONA.school);
+    assert.equal(profile.email, STARTER_PERSONA.email);
+
+    // Verify JSONL file on disk contains both kind:"experience" and kind:"bullet"
+    const jsonlPath = path.join(tmpWs, ".reversume", "xp-lib.jsonl");
+    const jsonlLines = fs.readFileSync(jsonlPath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.ok(jsonlLines.some((r) => r.kind === "experience"));
+    assert.ok(jsonlLines.some((r) => r.kind === "bullet"));
+
+    // 2. Snapshot mode creates a compilable .typ snapshot without duplicating XP Lib
+    const countBefore = store.readXpRecords().length;
+    const snapRes = await services.importer.importIntoStore(store, {
+      filePath: samplePdfPath,
+      mode: "snapshot",
+    });
+    assert.ok(snapRes.snapshotVersion?.id);
+    assert.equal(store.readXpRecords().length, countBefore);
+
+    const savedSnap = store.readVersion(snapRes.snapshotVersion.id);
+    assert.ok(savedSnap);
+    const snapCompile = await services.typstEngine.compile(savedSnap.typstCode);
+    assert.equal(snapCompile.ok, true, `Snapshot .typ should compile cleanly: ${JSON.stringify(snapCompile.diagnostics)}`);
+  } finally {
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});
+
+test("HTTP API routes (/dsh-reversume/api/*) end-to-end lifecycle", async () => {
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), "reversume-http-test-"));
+  const routes = new Map();
+  const mockWebServer = {
+    register(route) {
+      routes.set(route.path, route.handler);
+      return () => routes.delete(route.path);
+    },
+  };
+
+  const services = createReversumeServices(PACKAGE_ROOT);
+  const dispose = registerReversumeRoutes({ webServer: mockWebServer }, services);
+
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    const handler = routes.get(url.pathname);
+    if (!handler) {
+      res.writeHead(404);
+      res.end("Not Found");
+      return;
+    }
+    void handler(req, res);
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  const base = `http://127.0.0.1:${port}/dsh-reversume/api`;
+
+  try {
+    // 1. POST /init
+    const initRes = await fetch(`${base}/init`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cwd: tmpWs, seedStarter: true }),
+    });
+    assert.equal(initRes.status, 200);
+    const initJson = await initRes.json();
+    assert.equal(initJson.ok, true);
+    assert.equal(initJson.versions.length, 1);
+    const starterId = initJson.versions[0].id;
+
+    // 2. GET /state
+    const stateRes = await fetch(`${base}/state?cwd=${encodeURIComponent(tmpWs)}`);
+    const stateJson = await stateRes.json();
+    assert.equal(stateJson.ok, true);
+    assert.equal(stateJson.activeVersionId, starterId);
+
+    // 3. POST /jds/save (protected pool)
+    const jdRes = await fetch(`${base}/jds/save`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        cwd: tmpWs,
+        jd: {
+          id: "jd-bytedance",
+          company: "字节跳动",
+          title: "数据分析实习生",
+          pool: "protected",
+          content: "熟练使用 Python、SQL 进行数据分析、A/B实验评估与指标体系建设。",
+        },
+      }),
+    });
+    const jdJson = await jdRes.json();
+    assert.equal(jdJson.ok, true);
+    assert.ok(jdJson.jd.keywords.includes("Python"));
+
+    // 4. POST /versions/save linking protected JD at v0.1 -> triggers protectedPoolWarning
+    const saveRes = await fetch(`${base}/versions/save`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        cwd: tmpWs,
+        id: starterId,
+        meta: { jdId: "jd-bytedance", versionTag: "v0.1" },
+        visualConfigPatch: { accentHex: "#0f766e" },
+      }),
+    });
+    const saveJson = await saveRes.json();
+    assert.equal(saveJson.ok, true);
+    assert.equal(saveJson.saved, true);
+    assert.equal(saveJson.visualConfig.accentHex, "#0f766e");
+    assert.ok(saveJson.verdict.protectedPoolWarning?.includes("保护池预警"));
+
+    // 5. GET /versions/read
+    const readRes = await fetch(
+      `${base}/versions/read?id=${encodeURIComponent(starterId)}&cwd=${encodeURIComponent(tmpWs)}`,
+    );
+    const readJson = await readRes.json();
+    assert.equal(readJson.ok, true);
+    assert.ok(readJson.blocks.some((b) => b.kind === "cventry"));
+    assert.equal(readJson.compileReport.pageCount, 1);
+
+    // 6. GET /versions/pdf & GET /versions/bundle
+    const pdfRes = await fetch(
+      `${base}/versions/pdf?id=${encodeURIComponent(starterId)}&cwd=${encodeURIComponent(tmpWs)}`,
+    );
+    assert.equal(pdfRes.status, 200);
+    assert.equal(pdfRes.headers.get("content-type"), "application/pdf");
+    const pdfBuf = Buffer.from(await pdfRes.arrayBuffer());
+    assert.equal(pdfBuf.subarray(0, 5).toString("latin1"), "%PDF-");
+
+    const bundleRes = await fetch(
+      `${base}/versions/bundle?id=${encodeURIComponent(starterId)}&cwd=${encodeURIComponent(tmpWs)}`,
+    );
+    assert.equal(bundleRes.status, 200);
+    assert.equal(bundleRes.headers.get("content-type"), "application/zip");
+    const zipBuf = new Uint8Array(await bundleRes.arrayBuffer());
+    const unzipped = unzipSync(zipBuf);
+    assert.ok(`${starterId}.typ` in unzipped);
+
+    // 7. Guided Onboarding modes on POST /init & roleSessions merge on PUT /profile
+    const wsDefer = fs.mkdtempSync(path.join(os.tmpdir(), "reversume-onboard-defer-"));
+    const wsExplore = fs.mkdtempSync(path.join(os.tmpdir(), "reversume-onboard-explore-"));
+    const wsTargeted = fs.mkdtempSync(path.join(os.tmpdir(), "reversume-onboard-targeted-"));
+    try {
+      // 7a. mode === "complete" rejects missing/empty initialJd
+      const badInitRes = await fetch(`${base}/init`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cwd: wsExplore,
+          mode: "complete",
+          profile: { name: "测试同学", school: "星海大学", currentGrade: "大三" },
+          initialJd: { title: "", company: "某公司", content: "" },
+        }),
+      });
+      assert.equal(badInitRes.status, 400);
+      const badInitJson = await badInitRes.json();
+      assert.equal(badInitJson.ok, false);
+
+      // 7b. mode === "defer_jd" ("我还没有意向岗位，和 AI 聊聊") keeps onboardingCompleted=false until first JD saved
+      const deferRes = await fetch(`${base}/init`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cwd: wsDefer,
+          mode: "defer_jd",
+          profile: {
+            name: "陈思远",
+            school: "星海大学",
+            major: "软件工程",
+            currentGrade: "大二",
+            availableDuration: "每周 4 天 · 可实习 3 个月以上",
+          },
+        }),
+      });
+      assert.equal(deferRes.status, 200);
+      const deferJson = await deferRes.json();
+      assert.equal(deferJson.profile.intentMode, "undecided");
+      assert.equal(deferJson.profile.onboardingCompleted, false);
+      assert.equal(deferJson.profile.onboardingDeferredForChat, true);
+      assert.equal(deferJson.versions.length, 1);
+
+      // Saving first JD later via POST /jds/save automatically completes onboarding
+      const firstJdAfterDefer = await fetch(`${base}/jds/save`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cwd: wsDefer,
+          jd: {
+            company: "云帆数智",
+            title: "前端开发实习生",
+            pool: "practice",
+            content: "负责 React 与 TypeScript 组件开发及日常前端工程化维护。",
+          },
+        }),
+      });
+      const firstJdAfterDeferJson = await firstJdAfterDefer.json();
+      assert.equal(firstJdAfterDeferJson.ok, true);
+      assert.equal(firstJdAfterDeferJson.profile.onboardingCompleted, true);
+      assert.equal(firstJdAfterDeferJson.profile.onboardingDeferredForChat, false);
+
+      // 7c. mode === "complete" + intentMode: "explore" -> pool: "practice"
+      const exploreRes = await fetch(`${base}/init`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cwd: wsExplore,
+          mode: "complete",
+          profile: {
+            name: "周明澈",
+            school: "星海大学",
+            major: "计算机科学与技术",
+            currentGrade: "大三",
+            availableDuration: "随时到岗 · 可实习 4 个月",
+            intentMode: "explore",
+          },
+          initialJd: {
+            company: "青禾科技",
+            title: "全栈研发实习生",
+            content: "参与 Node.js 与 React 内部效率平台研发，熟悉 SQL 与 TypeScript。",
+          },
+        }),
+      });
+      assert.equal(exploreRes.status, 200);
+      const exploreJson = await exploreRes.json();
+      assert.equal(exploreJson.profile.onboardingCompleted, true);
+      assert.equal(exploreJson.profile.onboardingDeferredForChat, false);
+      assert.equal(exploreJson.jds.length, 1);
+      assert.equal(exploreJson.jds[0].pool, "practice");
+      assert.equal(exploreJson.versions[0].jdId, exploreJson.jds[0].id);
+
+      // 7d. mode === "complete" + intentMode: "targeted" -> pool: "protected"
+      const targetedRes = await fetch(`${base}/init`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cwd: wsTargeted,
+          mode: "complete",
+          profile: {
+            name: "周明澈",
+            school: "星海大学",
+            major: "计算机科学与技术",
+            currentGrade: "研一",
+            intentMode: "targeted",
+          },
+          initialJd: {
+            company: "头部云厂商核心部门",
+            title: "后端研发暑期实习生",
+            content: "负责高并发微服务架构研发、PostgreSQL 与 Redis 性能调优。",
+          },
+        }),
+      });
+      assert.equal(targetedRes.status, 200);
+      const targetedJson = await targetedRes.json();
+      assert.equal(targetedJson.profile.onboardingCompleted, true);
+      assert.equal(targetedJson.jds.length, 1);
+      assert.equal(targetedJson.jds[0].pool, "protected");
+
+      // 7e. PUT /profile merges roleSessions incrementally
+      await fetch(`${base}/profile`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cwd: wsExplore,
+          profile: { roleSessions: { "reversume-advisor": "sess-adv-1" } },
+        }),
+      });
+      const profRes2 = await fetch(`${base}/profile`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cwd: wsExplore,
+          profile: { roleSessions: { "reversume-grill": "sess-grill-1" } },
+        }),
+      });
+      const profJson2 = await profRes2.json();
+      assert.deepEqual(profJson2.profile.roleSessions, {
+        "reversume-advisor": "sess-adv-1",
+        "reversume-grill": "sess-grill-1",
+      });
+
+      // 8. Application & Interview Progress Tracker APIs + JSONL persistence
+      const appSavePlanned = await fetch(`${base}/applications/save`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cwd: wsExplore,
+          application: {
+            id: "app-qinghe",
+            company: "青禾科技",
+            roleTitle: "全栈研发实习生",
+            pool: "practice",
+            versionId: "v0.1-starter",
+            versionTag: "v0.1",
+            channel: "Boss 直聘",
+            status: "planned",
+          },
+        }),
+      });
+      assert.equal(appSavePlanned.status, 200);
+      const appPlannedJson = await appSavePlanned.json();
+      assert.equal(appPlannedJson.ok, true);
+      assert.equal(appPlannedJson.application.status, "planned");
+      assert.equal(appPlannedJson.application.appliedAt, undefined);
+      assert.equal(appPlannedJson.application.timeline.length, 0);
+
+      // 8b. 1-click markAppliedNow stamps appliedAt + appends 「已投递」 timeline entry with versionTag
+      const appMarkApplied = await fetch(`${base}/applications/save`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cwd: wsExplore,
+          markAppliedNow: true,
+          application: {
+            id: "app-qinghe",
+            company: "青禾科技",
+            roleTitle: "全栈研发实习生",
+            versionTag: "v0.1",
+          },
+        }),
+      });
+      assert.equal(appMarkApplied.status, 200);
+      const appAppliedJson = await appMarkApplied.json();
+      assert.equal(appAppliedJson.ok, true);
+      assert.equal(appAppliedJson.application.status, "applied");
+      assert.ok(appAppliedJson.application.appliedAt, "markAppliedNow must stamp appliedAt");
+      assert.equal(appAppliedJson.application.timeline.length, 1);
+      assert.equal(appAppliedJson.application.timeline[0].stage, "已投递");
+      assert.equal(appAppliedJson.application.timeline[0].status, "applied");
+      assert.equal(appAppliedJson.application.timeline[0].note, "使用版本 v0.1");
+
+      // 8c. Advance to interviewing stage appends timestamped milestone
+      const appAdvance = await fetch(`${base}/applications/advance`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cwd: wsExplore,
+          id: "app-qinghe",
+          status: "interviewing",
+          interviewStage: "一面",
+          nextInterviewAt: "2026-04-18 15:00",
+          note: "面试官重点追问了 SSE 流式渲染与 SQL 索引优化",
+        }),
+      });
+      assert.equal(appAdvance.status, 200);
+      const appAdvanceJson = await appAdvance.json();
+      assert.equal(appAdvanceJson.ok, true);
+      assert.equal(appAdvanceJson.application.status, "interviewing");
+      assert.equal(appAdvanceJson.application.interviewStage, "一面");
+      assert.equal(appAdvanceJson.application.nextInterviewAt, "2026-04-18 15:00");
+      assert.equal(appAdvanceJson.application.timeline.length, 2);
+      assert.equal(appAdvanceJson.application.timeline[1].stage, "一面");
+      assert.match(appAdvanceJson.application.timeline[1].note, /SQL 索引优化/);
+
+      // 8d. Verify .reversume/applications.jsonl persistence & GET /state includes applications
+      const appsJsonlPath = path.join(wsExplore, ".reversume", "applications.jsonl");
+      assert.ok(fs.existsSync(appsJsonlPath), "applications.jsonl should exist on disk");
+      const appsLines = fs.readFileSync(appsJsonlPath, "utf8").trim().split("\n");
+      assert.equal(appsLines.length, 1);
+      assert.equal(JSON.parse(appsLines[0]).id, "app-qinghe");
+
+      const stateWithAppsRes = await fetch(`${base}/state?cwd=${encodeURIComponent(wsExplore)}`);
+      const stateWithApps = await stateWithAppsRes.json();
+      assert.equal(stateWithApps.applications.length, 1);
+      assert.equal(stateWithApps.applications[0].id, "app-qinghe");
+
+      // 8e. Delete application
+      const appDel = await fetch(`${base}/applications/delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd: wsExplore, id: "app-qinghe" }),
+      });
+      assert.equal(appDel.status, 200);
+      const appDelJson = await appDel.json();
+      assert.equal(appDelJson.ok, true);
+      assert.equal(appDelJson.applications.length, 0);
+    } finally {
+      fs.rmSync(wsDefer, { recursive: true, force: true });
+      fs.rmSync(wsExplore, { recursive: true, force: true });
+      fs.rmSync(wsTargeted, { recursive: true, force: true });
+    }
+  } finally {
+    dispose();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});
+
+test("Real @deepseek-ai/cordis v4 Context mounts lib/index.js cleanly without Proxy get-without-inject errors", async (t) => {
+  const cordisPath = process.env.DSH_CORDIS_PATH;
+  if (!cordisPath || !fs.existsSync(cordisPath)) {
+    t.skip("DSH_CORDIS_PATH not set; skipping local Cordis v4 host integration test");
+    return;
+  }
+  const { Context } = await import(pathToFileURL(cordisPath).href);
+  const pluginModule = await import("../lib/index.js");
+
+  const root = new Context();
+  const registeredRoutes = [];
+  const registeredTools = [];
+  const registeredSkills = [];
+  const registeredPresets = [];
+
+  root.provide("webServer");
+  root.webServer = {
+    register(route) {
+      registeredRoutes.push(route.path);
+      return () => {};
+    },
+  };
+  const registeredToolDefs = [];
+  root.provide("tools");
+  root.tools = {
+    register(def) {
+      registeredTools.push(def.name);
+      registeredToolDefs.push(def);
+      return () => {};
+    },
+  };
+  root.provide("skills");
+  root.skills = {
+    registerProvider(factory) {
+      registeredSkills.push(factory());
+      return () => {};
+    },
+  };
+  root.provide("agentPresets");
+  root.agentPresets = {
+    async register(def) {
+      registeredPresets.push(def.id);
+      return async () => {};
+    },
+  };
+
+  const fiber = root.plugin(pluginModule.default);
+  await new Promise((r) => setTimeout(r, 80));
+
+  assert.equal(registeredRoutes.length, 16, "Should register all 16 HTTP routes on Cordis webServer");
+  assert.equal(registeredTools.length, 6, "Should register all 6 tools on Cordis tools");
+  assert.equal(registeredSkills.length, 1, "Should register bundled skill provider on Cordis skills");
+  assert.deepEqual(
+    registeredPresets,
+    ["reversume-advisor", "reversume-grill", "reversume-editor"],
+    "Should register all 3 specialist presets on Cordis agentPresets",
+  );
+
+  // Also verify invoking a tool WITHOUT explicit cwd inside the Cordis fiber doesn't throw on un-injected workingDirectory
+  const tmpDshHome = fs.mkdtempSync(path.join(os.tmpdir(), "reversume-cordis-dshhome-"));
+  const prevDshHome = process.env.DSH_HOME;
+  process.env.DSH_HOME = tmpDshHome;
+  try {
+    const queryTool = registeredToolDefs.find((d) => d.name === "reversume_xplib_query");
+    assert.ok(queryTool);
+    const out = await queryTool.execute({}, {});
+    assert.equal(out.ok, true);
+  } finally {
+    if (prevDshHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = prevDshHome;
+    fs.rmSync(tmpDshHome, { recursive: true, force: true });
+    fiber.dispose();
+  }
+});
+

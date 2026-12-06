@@ -1,0 +1,1491 @@
+import { isAbsolute, resolve } from 'node:path';
+import {
+  APPLICATION_STATUSES,
+  evaluateLayoutVerdict,
+  normalizeResumeSection,
+  type ApplicationStatus,
+  type BulletRecord,
+  type CompileTelemetry,
+  type ExperienceRecord,
+  type JDPool,
+  type ResumeProfile,
+  type TypstDiagnostic,
+  type XpRecord,
+} from '../shared/schema.js';
+import type {
+  ImportMode,
+  ReversumeHostServices,
+  WorkspaceStoreContract,
+} from '../shared/api-types.js';
+
+export interface ContentTextBlock {
+  readonly type: 'text';
+  readonly text: string;
+}
+
+export interface JsonSchemaNode {
+  readonly type?: 'object' | 'array' | 'string' | 'number' | 'integer' | 'boolean' | 'null';
+  readonly oneOf?: JsonSchemaNode[];
+  readonly properties?: Record<string, JsonSchemaNode>;
+  readonly required?: string[];
+  readonly additionalProperties?: boolean;
+  readonly items?: JsonSchemaNode;
+  readonly enum?: Array<string | number | boolean | null>;
+  readonly const?: string | number | boolean | null;
+  readonly description?: string;
+}
+
+export interface ToolRunContextLike {
+  readonly callId?: string;
+  readonly signal?: AbortSignal;
+  readonly agent?: {
+    readonly cwd?: string;
+    readonly session?: {
+      readonly id?: string;
+      readonly meta?: {
+        readonly cwd?: string;
+      };
+    };
+  };
+}
+
+export interface DshToolDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: JsonSchemaNode & {
+    readonly type: 'object';
+    readonly properties: Record<string, JsonSchemaNode>;
+  };
+  readonly output: {
+    readonly schema: JsonSchemaNode;
+    render(args: unknown, value: unknown): ContentTextBlock[];
+  };
+  isConcurrencySafe?(args: unknown): boolean;
+  execute(args: unknown, exec?: ToolRunContextLike): Promise<unknown>;
+}
+
+export interface ToolsServiceLike {
+  register(definition: DshToolDefinition): () => void;
+}
+
+export interface WorkingDirectoryServiceLike {
+  get?(session: unknown): string | undefined;
+}
+
+export interface ToolsHostContext {
+  tools?: ToolsServiceLike;
+  workingDirectory?: WorkingDirectoryServiceLike;
+  get?: (name: string) => unknown;
+}
+
+export const REVERSUME_TOOL_NAMES = [
+  'reversume_import_doc',
+  'reversume_xplib_query',
+  'reversume_xplib_upsert',
+  'reversume_jd_manage',
+  'reversume_write_typst',
+  'reversume_application_manage',
+] as const;
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return {};
+}
+
+function asTrimmedString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function asStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+function makeSlugId(prefix: string, seed: string, index: number): string {
+  const ascii = seed
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fa5]+/gu, '-')
+    .replace(/^-+|-+$/gu, '')
+    .slice(0, 24);
+  const stamp = Date.now().toString(36).slice(-5);
+  return `${prefix}-${ascii || 'item'}-${stamp}-${index + 1}`;
+}
+
+function resolveSessionCwd(
+  ctx: ToolsHostContext,
+  explicitCwd: string | undefined,
+  exec?: ToolRunContextLike,
+): string | undefined {
+  if (explicitCwd) {
+    return explicitCwd;
+  }
+  const session = exec?.agent?.session;
+  const wdService =
+    typeof ctx?.get === 'function'
+      ? (ctx.get('workingDirectory') as WorkingDirectoryServiceLike | undefined)
+      : ctx?.workingDirectory;
+  if (session && typeof wdService?.get === 'function') {
+    try {
+      const resolved = wdService.get(session);
+      if (typeof resolved === 'string' && resolved.trim().length > 0) {
+        return resolved.trim();
+      }
+    } catch {
+      // Fall back gracefully when session is a lightweight mock
+    }
+  }
+  if (typeof session?.meta?.cwd === 'string' && session.meta.cwd.trim().length > 0) {
+    return session.meta.cwd.trim();
+  }
+  if (typeof exec?.agent?.cwd === 'string' && exec.agent.cwd.trim().length > 0) {
+    return exec.agent.cwd.trim();
+  }
+  return undefined;
+}
+
+function resolveStore(
+  ctx: ToolsHostContext,
+  services: ReversumeHostServices,
+  rawArgs: Record<string, unknown>,
+  exec?: ToolRunContextLike,
+): WorkspaceStoreContract {
+  const cwd = resolveSessionCwd(ctx, asTrimmedString(rawArgs.cwd), exec);
+  return services.resolveWorkspace(cwd);
+}
+
+/**
+ * Strip `//` line comments and `"..."` string interiors on one line while keeping
+ * exact character column positions intact (replaced with spaces) so column numbers
+ * reported to the LLM match the original `.typ` source line 1-for-1.
+ */
+function maskCommentsAndStringsOnLine(line: string): string {
+  const chars = [...line];
+  let inString = false;
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i];
+    if (inString) {
+      if (ch === '\\') {
+        chars[i] = ' ';
+        if (i + 1 < chars.length) {
+          chars[i + 1] = ' ';
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = false;
+        chars[i] = '"';
+        continue;
+      }
+      chars[i] = ' ';
+      continue;
+    }
+    if (ch === '/' && chars[i + 1] === '/') {
+      for (let j = i; j < chars.length; j += 1) {
+        chars[j] = ' ';
+      }
+      break;
+    }
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    }
+  }
+  return chars.join('');
+}
+
+/**
+ * Static Typst anti-mistake pre-checks catching subtle Markdown habits that either
+ * silently misrender in Typst (like `**加粗**`, which Typst only warns on as empty stars!)
+ * or produce cryptic label errors (like bare `user@163.com`).
+ */
+export function detectTypstAntiMistakes(typstCode: string): TypstDiagnostic[] {
+  const issues: TypstDiagnostic[] = [];
+  const lines = typstCode.split(/\r?\n/u);
+
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const rawLine = lines[idx] ?? '';
+    const lineNo = idx + 1;
+    const masked = maskCommentsAndStringsOnLine(rawLine);
+
+    // 1. Markdown `**bold**` syntax (`**` not escaped as `\*\*`)
+    const doubleStarRe = /(?<!\\)\*\*/gu;
+    const starMatch = doubleStarRe.exec(masked);
+    if (starMatch) {
+      issues.push({
+        severity: 'error',
+        line: lineNo,
+        column: starMatch.index + 1,
+        message: 'Markdown double-asterisk `**bold**` is invalid in Typst.',
+        hintZh:
+          '检测到 Markdown 双星号 `**加粗**` 语法！Typst 中加粗必须使用单星号 `*加粗*`，双星号会被解析为空强调导致加粗失效或报错。',
+        raw: rawLine.trim(),
+      });
+    }
+
+    // 2. Unescaped email `name@domain.tld` (bare `@` not preceded by `\`)
+    const bareEmailRe = /[A-Za-z0-9._%+-]+(?<!\\)@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/gu;
+    const emailMatch = bareEmailRe.exec(masked);
+    if (emailMatch) {
+      const atOffset = emailMatch[0].indexOf('@');
+      issues.push({
+        severity: 'error',
+        line: lineNo,
+        column: emailMatch.index + Math.max(0, atOffset) + 1,
+        message: `Unescaped '@' in email "${emailMatch[0]}" is parsed as a Typst label reference.`,
+        hintZh: `检测到未转义的邮箱符号 \`@\`（${emailMatch[0]}）！Typst 会把裸 \`@\` 当作标签引用报错，请改为 \`\\@\`（例如 \`${emailMatch[0].replace('@', '\\@')}\`）。`,
+        raw: rawLine.trim(),
+      });
+    }
+  }
+
+  return issues;
+}
+
+/**
+ * Attach actionable Chinese fix hints to raw compiler diagnostics when missing.
+ */
+export function enrichDiagnosticHintZh(diag: TypstDiagnostic): TypstDiagnostic {
+  if (diag.hintZh && diag.hintZh.trim().length > 0) {
+    return diag;
+  }
+  const msg = diag.message.toLowerCase();
+  let hintZh =
+    '请对照该行附近的括号 `()` / `[]` 闭合、特殊字符转义（`\\@`、`\\$`、`\\#`、`\\<`）与 `style.typ` 宏参数修正语法。';
+
+  if (msg.includes('label') && (msg.includes('does not exist') || msg.includes('not exist'))) {
+    hintZh =
+      '疑似正文或邮箱中出现了未转义的 `@`（被 Typst 解析为标签引用），请将邮箱中的 `@` 改为 `\\@`（如 `user\\@163.com`）。';
+  } else if (msg.includes('unclosed delimiter') || msg.includes('unclosed')) {
+    hintZh =
+      '存在未闭合的分隔符：请检查是否有未转义的裸 `$`（误开启数学公式模式，应写 `\\$`）、未闭合的单星号 `*...*`、或未配对的 `[...]` / `(...)`。';
+  } else if (msg.includes('unknown variable')) {
+    hintZh =
+      '引用了未定义的变量或图标：请检查正文中是否有未转义的裸 `#`（如 `C#` 应写 `C\\#`），或 `#fa[#icon]` 使用了 `fontawesome.typ` 中不存在的图标名，并确认保留了 `#import "style.typ": *`。';
+  } else if (msg.includes('file not found') || msg.includes('access denied')) {
+    hintZh =
+      '引用了不存在的外部文件：请勿加载不存在的图片或 JSON 路径，顶部样式统一使用 `#import "style.typ": *`。';
+  } else if (msg.includes('stars')) {
+    hintZh =
+      'Typst 加粗请使用单星号 `*加粗*`，切勿使用 Markdown 的双星号 `**加粗**`。';
+  }
+
+  return {
+    ...diag,
+    hintZh,
+  };
+}
+
+function mergeDiagnostics(
+  preChecks: TypstDiagnostic[],
+  compilerDiags: TypstDiagnostic[],
+): TypstDiagnostic[] {
+  const merged: TypstDiagnostic[] = [];
+  const seen = new Set<string>();
+  for (const raw of [...preChecks, ...compilerDiags]) {
+    const enriched = enrichDiagnosticHintZh(raw);
+    const key = `${enriched.severity}:${enriched.line ?? 0}:${enriched.column ?? 0}:${enriched.message}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(enriched);
+  }
+  return merged;
+}
+
+function inferVersionTag(id: string, explicitTag?: string): string {
+  if (explicitTag && explicitTag.trim().length > 0) {
+    return explicitTag.trim();
+  }
+  const m = /(v\d+\.\d+(?:\.\d+)?)/iu.exec(id);
+  return m?.[1]?.toLowerCase() ?? 'v0.1';
+}
+
+function formatDiagnosticsMarkdown(diagnostics: TypstDiagnostic[]): string {
+  return diagnostics
+    .map((d, idx) => {
+      const loc =
+        d.line !== undefined
+          ? `第 ${d.line} 行${d.column !== undefined ? `:${d.column} 列` : ''}`
+          : '全局位置';
+      const prefix = d.severity === 'error' ? '[错误]' : '[警告]';
+      const rawLine = d.raw ? `\n   源码片段: \`${d.raw}\`` : '';
+      const hint = d.hintZh ? `\n   中文修复提示: ${d.hintZh}` : '';
+      return `${idx + 1}. [${prefix} @ ${loc}] ${d.message}${rawLine}${hint}`;
+    })
+    .join('\n');
+}
+
+const OPEN_JSON_OBJECT_SCHEMA: JsonSchemaNode = {
+  type: 'object',
+  additionalProperties: true,
+  properties: {
+    ok: { type: 'boolean' },
+  },
+  required: ['ok'],
+};
+
+function renderTextAndJson(headline: string, payload: unknown): ContentTextBlock[] {
+  return [
+    {
+      type: 'text',
+      text: `${headline}\n\n${JSON.stringify(payload, null, 2)}`,
+    },
+  ];
+}
+
+/**
+ * Build all 5 model-facing Reversume tool definitions.
+ */
+export function createReversumeToolDefinitions(
+  ctx: ToolsHostContext,
+  services: ReversumeHostServices,
+): DshToolDefinition[] {
+  // 1. reversume_import_doc
+  const importDocTool: DshToolDefinition = {
+    name: 'reversume_import_doc',
+    description:
+      'Parse an existing resume document (.pdf, .docx, .md, or raw text) and optionally import extracted profile, experiences, and STAR bullets into .reversume/xp-lib.jsonl using mode "merge", "replace", or "snapshot". Omit mode or set dryRun=true to preview before asking the user which mode to apply.',
+    parameters: {
+      type: 'object',
+      properties: {
+        filePath: {
+          type: 'string',
+          description:
+            'Path to a .pdf, .docx, .md, or .txt resume file (absolute or relative to the active workspace).',
+        },
+        rawText: {
+          type: 'string',
+          description: 'Raw resume Markdown or plain text when importing text directly.',
+        },
+        fileName: {
+          type: 'string',
+          description: 'Optional display file name when passing rawText (e.g. "legacy-resume.md").',
+        },
+        mode: {
+          type: 'string',
+          enum: ['merge', 'replace', 'snapshot'],
+          description:
+            'Import persistence strategy: "merge" (incremental merge into XP Lib), "replace" (clear & rebuild XP Lib), or "snapshot" (store raw snapshot only without altering XP Lib). Omit to run preview only.',
+        },
+        dryRun: {
+          type: 'boolean',
+          description: 'When true, extracts and parses candidate items without mutating .reversume/.',
+        },
+        cwd: {
+          type: 'string',
+          description: 'Optional workspace directory override.',
+        },
+      },
+    },
+    output: {
+      schema: OPEN_JSON_OBJECT_SCHEMA,
+      render: (_args, value) => {
+        const v = asRecord(value);
+        const modeLabel = v.dryRun ? '预览模式 (dryRun)' : `已执行导入 (${String(v.appliedMode ?? 'preview')})`;
+        return renderTextAndJson(`[简历导入] 简历文档解析完成 — ${modeLabel}`, value);
+      },
+    },
+    async execute(rawArgs, exec) {
+      exec?.signal?.throwIfAborted();
+      const args = asRecord(rawArgs);
+      const store = resolveStore(ctx, services, args, exec);
+      const rawFilePath = asTrimmedString(args.filePath);
+      const rawText = typeof args.rawText === 'string' && args.rawText.trim().length > 0 ? args.rawText : undefined;
+      const fileName = asTrimmedString(args.fileName);
+
+      if (!rawFilePath && !rawText) {
+        throw new Error('reversume_import_doc requires either "filePath" or "rawText".');
+      }
+
+      const resolvedFilePath =
+        rawFilePath !== undefined
+          ? isAbsolute(rawFilePath)
+            ? rawFilePath
+            : resolve(store.workspaceDir, rawFilePath)
+          : undefined;
+
+      const modeArg = asTrimmedString(args.mode) as ImportMode | undefined;
+      const dryRun = args.dryRun === true || modeArg === undefined;
+
+      if (dryRun) {
+        const preview = await services.importer.extractAndParse({
+          ...(resolvedFilePath !== undefined ? { filePath: resolvedFilePath } : {}),
+          ...(fileName !== undefined ? { fileName } : {}),
+          ...(rawText !== undefined ? { rawText } : {}),
+        });
+        return {
+          ok: true,
+          dryRun: true,
+          fileName: preview.fileName,
+          format: preview.format,
+          profilePatch: preview.profilePatch ?? {},
+          extractedExperiencesCount: preview.experiences.length,
+          extractedBulletsCount: preview.bullets.length,
+          experiences: preview.experiences,
+          bullets: preview.bullets,
+          rawTextPreview: preview.rawText.slice(0, 2000),
+          warnings: preview.warnings,
+          nextStepHint:
+            '请用 ask_user_question 让用户确认导入方式：增量合并 (merge, Recommended) / 仅存快照 (snapshot) / 清空重建 (replace)，随后携带 mode 再次调用 reversume_import_doc。',
+        };
+      }
+
+      store.ensureInitialized({ seedStarter: false });
+      const applied = await services.importer.importIntoStore(store, {
+        ...(resolvedFilePath !== undefined ? { filePath: resolvedFilePath } : {}),
+        ...(fileName !== undefined ? { fileName } : {}),
+        ...(rawText !== undefined ? { rawText } : {}),
+        mode: modeArg,
+        dryRun: false,
+      });
+
+      return {
+        ok: true,
+        dryRun: false,
+        appliedMode: applied.appliedMode ?? modeArg,
+        fileName: applied.fileName,
+        format: applied.format,
+        profilePatch: applied.profilePatch ?? {},
+        importedExperiencesCount: applied.experiences.length,
+        importedBulletsCount: applied.bullets.length,
+        totalExperiences: applied.totalExperiences,
+        totalBullets: applied.totalBullets,
+        ...(applied.snapshotVersion !== undefined ? { snapshotVersion: applied.snapshotVersion } : {}),
+        warnings: applied.warnings,
+      };
+    },
+  };
+
+  // 2. reversume_xplib_query
+  const xplibQueryTool: DshToolDefinition = {
+    name: 'reversume_xplib_query',
+    description:
+      'Read and filter the workspace profile (.reversume/profile.json), two-tier experience library (.reversume/xp-lib.jsonl: experiences + STAR bullets), and version list. Always call this before asking the user questions.',
+    parameters: {
+      type: 'object',
+      properties: {
+        section: {
+          type: 'string',
+          description:
+            'Optional section filter (education, internship, project, campus, award, volunteer, skill, summary, other).',
+        },
+        expId: {
+          type: 'string',
+          description: 'Optional experience ID to inspect one experience and its linked bullets.',
+        },
+        tag: {
+          type: 'string',
+          description: 'Optional competency/skill tag filter on bullets.',
+        },
+        keyword: {
+          type: 'string',
+          description: 'Optional keyword substring filter across titles, roles, summaries, STAR fields, and typstSpec.',
+        },
+        verifiedOnly: {
+          type: 'boolean',
+          description: 'When true, return only user-verified bullets (verified === true).',
+        },
+        cwd: {
+          type: 'string',
+          description: 'Optional workspace directory override.',
+        },
+      },
+    },
+    output: {
+      schema: OPEN_JSON_OBJECT_SCHEMA,
+      render: (_args, value) => {
+        const v = asRecord(value);
+        const counts = asRecord(v.counts);
+        return renderTextAndJson(
+          `[经历库] XP Lib 查询结果：${String(counts.experiences ?? 0)} 段经历 / ${String(counts.bullets ?? 0)} 条 STAR 要点 / ${String(counts.versions ?? 0)} 个简历版本`,
+          value,
+        );
+      },
+    },
+    isConcurrencySafe: () => true,
+    async execute(rawArgs, exec) {
+      exec?.signal?.throwIfAborted();
+      const args = asRecord(rawArgs);
+      const store = resolveStore(ctx, services, args, exec);
+      const sectionRaw = asTrimmedString(args.section);
+      const expId = asTrimmedString(args.expId);
+      const tag = asTrimmedString(args.tag);
+      const keyword = asTrimmedString(args.keyword);
+      const verifiedOnly = args.verifiedOnly === true;
+
+      const queried = store.queryXpLib({
+        ...(sectionRaw !== undefined ? { section: normalizeResumeSection(sectionRaw) } : {}),
+        ...(expId !== undefined ? { expId } : {}),
+        ...(tag !== undefined ? { tag } : {}),
+        ...(keyword !== undefined ? { keyword } : {}),
+        ...(verifiedOnly ? { verifiedOnly: true } : {}),
+      });
+      const versions = store.listVersions();
+      const jds = store.listJDs();
+
+      return {
+        ok: true,
+        initialized: store.isInitialized(),
+        workspaceDir: store.workspaceDir,
+        profile: queried.profile,
+        counts: {
+          experiences: queried.experiences.length,
+          bullets: queried.bullets.length,
+          verifiedBullets: queried.bullets.filter((b) => b.verified).length,
+          jds: jds.length,
+          versions: versions.length,
+        },
+        experiences: queried.experiences,
+        bullets: queried.bullets,
+        versions,
+      };
+    },
+  };
+
+  // 3. reversume_xplib_upsert
+  const xplibUpsertTool: DshToolDefinition = {
+    name: 'reversume_xplib_upsert',
+    description:
+      'Batch create or update candidate profile fields, raw experience records (kind="experience"), and JD-tailored STAR bullet records (kind="bullet") in .reversume/xp-lib.jsonl. Mark verified=true ONLY for facts and metrics explicitly confirmed by the user.',
+    parameters: {
+      type: 'object',
+      properties: {
+        profile: {
+          type: 'object',
+          additionalProperties: true,
+          description: 'Optional partial candidate profile fields to merge into .reversume/profile.json.',
+          properties: {
+            name: { type: 'string' },
+            nameAlt: { type: 'string' },
+            school: { type: 'string' },
+            major: { type: 'string' },
+            degree: { type: 'string' },
+            graduationYear: { type: 'string' },
+            currentGrade: { type: 'string' },
+            availableDuration: { type: 'string' },
+            intentMode: { type: 'string', enum: ['explore', 'targeted', 'undecided'] },
+            phone: { type: 'string' },
+            email: { type: 'string' },
+            politicalStatus: { type: 'string' },
+            hometown: { type: 'string' },
+            github: { type: 'string' },
+            website: { type: 'string' },
+            targetRoles: { type: 'array', items: { type: 'string' } },
+          },
+        },
+        experiences: {
+          type: 'array',
+          description: 'Raw experience entries (Tier 1 long-term context) to create or update.',
+          items: {
+            type: 'object',
+            additionalProperties: true,
+            required: ['title'],
+            properties: {
+              id: { type: 'string', description: 'Stable experience ID (e.g. "exp-xinghai-intern"); auto-generated if omitted.' },
+              section: {
+                type: 'string',
+                description: 'Section ID: education, internship, project, campus, award, volunteer, skill, summary, other.',
+              },
+              title: { type: 'string', description: 'Organization, school, or project name.' },
+              role: { type: 'string', description: 'Role or degree title.' },
+              period: { type: 'string', description: 'Time period, e.g. "2026.03 - 2026.06".' },
+              subtitle: { type: 'string', description: 'Optional subtitle or department.' },
+              summary: { type: 'string', description: 'Raw factual context excavated during Grill interrogation.' },
+              tags: { type: 'array', items: { type: 'string' } },
+            },
+          },
+        },
+        bullets: {
+          type: 'array',
+          description: 'Tailored STAR bullet entries (Tier 2 JD-aligned snippets) to create or update.',
+          items: {
+            type: 'object',
+            additionalProperties: true,
+            required: ['expId', 'typstSpec'],
+            properties: {
+              id: { type: 'string', description: 'Stable bullet ID; auto-generated if omitted.' },
+              expId: { type: 'string', description: 'Parent experience ID in xp-lib.jsonl.' },
+              topic: { type: 'string', description: 'Short bullet lead label, e.g. "需求调研" or "性能优化".' },
+              tags: { type: 'array', items: { type: 'string' }, description: 'Matched JD skill/competency tags.' },
+              star: {
+                type: 'object',
+                additionalProperties: true,
+                properties: {
+                  s: { type: 'string' },
+                  t: { type: 'string' },
+                  a: { type: 'string' },
+                  r: { type: 'string' },
+                },
+              },
+              typstSpec: {
+                type: 'string',
+                description: 'Typst-formatted bullet body (single *bold*, #tech[...], #res[...], escaped \\@).',
+              },
+              verified: {
+                type: 'boolean',
+                description: 'True ONLY if the user explicitly confirmed the underlying facts and numbers.',
+              },
+              metrics: { type: 'array', items: { type: 'string' } },
+            },
+          },
+        },
+        deleteIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional IDs of obsolete experiences or bullets to delete.',
+        },
+        cwd: {
+          type: 'string',
+          description: 'Optional workspace directory override.',
+        },
+      },
+    },
+    output: {
+      schema: OPEN_JSON_OBJECT_SCHEMA,
+      render: (_args, value) => {
+        const v = asRecord(value);
+        return renderTextAndJson(
+          `[已保存] XP Lib 已同步落盘：本次写入 ${String(v.upsertedExperiencesCount ?? 0)} 段经历、${String(v.upsertedBulletsCount ?? 0)} 条 STAR 要点（库内共 ${String(v.totalExperiences ?? 0)} 段经历 / ${String(v.totalBullets ?? 0)} 条要点）`,
+          value,
+        );
+      },
+    },
+    async execute(rawArgs, exec) {
+      exec?.signal?.throwIfAborted();
+      const args = asRecord(rawArgs);
+      const store = resolveStore(ctx, services, args, exec);
+      store.ensureInitialized({ seedStarter: false });
+
+      const now = new Date().toISOString();
+      let profile: ResumeProfile = store.readProfile();
+      if (typeof args.profile === 'object' && args.profile !== null && !Array.isArray(args.profile)) {
+        const rawProfile = asRecord(args.profile);
+        const patch: Partial<ResumeProfile> = {};
+        for (const strKey of [
+          'name',
+          'nameAlt',
+          'school',
+          'major',
+          'degree',
+          'graduationYear',
+          'currentGrade',
+          'availableDuration',
+          'phone',
+          'email',
+          'politicalStatus',
+          'hometown',
+          'github',
+          'website',
+        ] as const) {
+          if (typeof rawProfile[strKey] === 'string') {
+            patch[strKey] = rawProfile[strKey] as string;
+          }
+        }
+        if (
+          rawProfile.intentMode === 'explore' ||
+          rawProfile.intentMode === 'targeted' ||
+          rawProfile.intentMode === 'undecided'
+        ) {
+          patch.intentMode = rawProfile.intentMode;
+        }
+        const targetRoles = asStringArray(rawProfile.targetRoles);
+        if (targetRoles !== undefined) {
+          patch.targetRoles = targetRoles;
+        }
+        profile = store.saveProfile(patch);
+      }
+
+      const recordsToUpsert: XpRecord[] = [];
+      const upsertedExperienceIds: string[] = [];
+      const upsertedBulletIds: string[] = [];
+
+      if (Array.isArray(args.experiences)) {
+        args.experiences.forEach((rawExp, index) => {
+          const item = asRecord(rawExp);
+          const title = asTrimmedString(item.title);
+          if (!title) {
+            throw new Error(`reversume_xplib_upsert: experiences[${index}].title must be a non-empty string`);
+          }
+          const id = asTrimmedString(item.id) ?? makeSlugId('exp', title, index);
+          const section = normalizeResumeSection(asTrimmedString(item.section) ?? 'internship');
+          const tags = asStringArray(item.tags);
+          const subtitle = asTrimmedString(item.subtitle);
+          const expRecord: ExperienceRecord = {
+            kind: 'experience',
+            id,
+            section,
+            title,
+            role: asTrimmedString(item.role) ?? '',
+            period: asTrimmedString(item.period) ?? '',
+            ...(subtitle !== undefined ? { subtitle } : {}),
+            summary: typeof item.summary === 'string' ? item.summary.trim() : '',
+            ...(tags !== undefined ? { tags } : {}),
+            updatedAt: now,
+          };
+          recordsToUpsert.push(expRecord);
+          upsertedExperienceIds.push(id);
+        });
+      }
+
+      if (Array.isArray(args.bullets)) {
+        args.bullets.forEach((rawBul, index) => {
+          const item = asRecord(rawBul);
+          const expId = asTrimmedString(item.expId);
+          const typstSpec = asTrimmedString(item.typstSpec);
+          if (!expId || !typstSpec) {
+            throw new Error(
+              `reversume_xplib_upsert: bullets[${index}] requires non-empty "expId" and "typstSpec"`,
+            );
+          }
+          const topic = asTrimmedString(item.topic);
+          const id = asTrimmedString(item.id) ?? makeSlugId('bul', topic ?? expId, index);
+          const starRaw = asRecord(item.star);
+          const metrics = asStringArray(item.metrics);
+          const bulRecord: BulletRecord = {
+            kind: 'bullet',
+            id,
+            expId,
+            tags: asStringArray(item.tags) ?? [],
+            ...(topic !== undefined ? { topic } : {}),
+            star: {
+              s: typeof starRaw.s === 'string' ? starRaw.s.trim() : '',
+              t: typeof starRaw.t === 'string' ? starRaw.t.trim() : '',
+              a: typeof starRaw.a === 'string' ? starRaw.a.trim() : '',
+              r: typeof starRaw.r === 'string' ? starRaw.r.trim() : '',
+            },
+            typstSpec,
+            verified: item.verified === true,
+            ...(metrics !== undefined ? { metrics } : {}),
+            updatedAt: now,
+          };
+          recordsToUpsert.push(bulRecord);
+          upsertedBulletIds.push(id);
+        });
+      }
+
+      let stateAfter =
+        recordsToUpsert.length > 0
+          ? store.upsertXpRecords(recordsToUpsert)
+          : store.queryXpLib();
+
+      const deleteIds = asStringArray(args.deleteIds) ?? [];
+      let deletedIds: string[] = [];
+      if (deleteIds.length > 0) {
+        const deleted = store.deleteXpRecords(deleteIds, true);
+        deletedIds = deleted.deletedIds;
+        stateAfter = {
+          experiences: deleted.experiences,
+          bullets: deleted.bullets,
+        };
+      }
+
+      return {
+        ok: true,
+        upsertedExperienceIds,
+        upsertedBulletIds,
+        upsertedExperiencesCount: upsertedExperienceIds.length,
+        upsertedBulletsCount: upsertedBulletIds.length,
+        deletedIds,
+        totalExperiences: stateAfter.experiences.length,
+        totalBullets: stateAfter.bullets.length,
+        profile,
+      };
+    },
+  };
+
+  // 4. reversume_jd_manage
+  const jdManageTool: DshToolDefinition = {
+    name: 'reversume_jd_manage',
+    description:
+      'List, inspect, save, or delete target Job Descriptions (JDs) in .reversume/jds/ with pool classification ("practice" 练兵池 vs "protected" 保护池大厂) and extracted core competency keywords.',
+    parameters: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['list', 'get', 'save', 'delete'],
+          description: 'Operation to run on .reversume/jds/.',
+        },
+        id: {
+          type: 'string',
+          description: 'JD identifier (required for get/delete; optional on save to update an existing JD).',
+        },
+        title: {
+          type: 'string',
+          description: 'Target role title when action="save" (e.g. "数据分析实习生").',
+        },
+        company: {
+          type: 'string',
+          description: 'Company or pool label when action="save" (e.g. "字节跳动" or "练兵池中小厂集合").',
+        },
+        pool: {
+          type: 'string',
+          enum: ['practice', 'protected'],
+          description:
+            '"practice" (练兵池：中小厂灰度测试与刷面经, default) or "protected" (保护池：心仪大厂/独角兽，需 v0.3+ 再投递).',
+        },
+        content: {
+          type: 'string',
+          description: 'Full JD text when action="save".',
+        },
+        keywords: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional competency keywords; auto-extracted and merged from content when omitted.',
+        },
+        notes: {
+          type: 'string',
+          description: 'Optional strategy or interview notes for this JD.',
+        },
+        cwd: {
+          type: 'string',
+          description: 'Optional workspace directory override.',
+        },
+      },
+    },
+    output: {
+      schema: OPEN_JSON_OBJECT_SCHEMA,
+      render: (_args, value) => {
+        const v = asRecord(value);
+        const action = String(v.action ?? 'list');
+        const count = Array.isArray(v.jds) ? v.jds.length : 0;
+        return renderTextAndJson(`[岗位库] JD 管理 (${action}) — 当前共 ${count} 份目标岗位 JD`, value);
+      },
+    },
+    isConcurrencySafe: (rawArgs) => {
+      const action = asTrimmedString(asRecord(rawArgs).action);
+      return action === 'list' || action === 'get';
+    },
+    async execute(rawArgs, exec) {
+      exec?.signal?.throwIfAborted();
+      const args = asRecord(rawArgs);
+      const store = resolveStore(ctx, services, args, exec);
+      const action = asTrimmedString(args.action) ?? 'list';
+
+      if (action === 'list') {
+        const jds = store.listJDs();
+        return {
+          ok: true,
+          action: 'list',
+          count: jds.length,
+          practiceCount: jds.filter((j) => j.pool === 'practice').length,
+          protectedCount: jds.filter((j) => j.pool === 'protected').length,
+          jds,
+        };
+      }
+
+      if (action === 'get') {
+        const id = asTrimmedString(args.id);
+        if (!id) {
+          throw new Error('reversume_jd_manage(action="get") requires "id".');
+        }
+        const jd = store.getJD(id);
+        if (!jd) {
+          return {
+            ok: false,
+            action: 'get',
+            error: `JD "${id}" not found.`,
+            jds: store.listJDs(),
+          };
+        }
+        return {
+          ok: true,
+          action: 'get',
+          jd,
+          jds: store.listJDs(),
+        };
+      }
+
+      if (action === 'delete') {
+        const id = asTrimmedString(args.id);
+        if (!id) {
+          throw new Error('reversume_jd_manage(action="delete") requires "id".');
+        }
+        const deleted = store.deleteJD(id);
+        const jds = store.listJDs();
+        return {
+          ok: true,
+          action: 'delete',
+          deleted,
+          id,
+          jds,
+        };
+      }
+
+      if (action === 'save') {
+        store.ensureInitialized({ seedStarter: false });
+        const id = asTrimmedString(args.id);
+        const existing = id ? store.getJD(id) : undefined;
+        const title = asTrimmedString(args.title) ?? existing?.title;
+        const content =
+          typeof args.content === 'string' && args.content.trim().length > 0
+            ? args.content.trim()
+            : existing?.content;
+        if (!title || !content) {
+          throw new Error('reversume_jd_manage(action="save") requires non-empty "title" and "content".');
+        }
+        const poolRaw = asTrimmedString(args.pool);
+        const pool: JDPool =
+          poolRaw === 'protected' || poolRaw === 'practice'
+            ? poolRaw
+            : (existing?.pool ?? 'practice');
+        const explicitKeywords = asStringArray(args.keywords) ?? [];
+        const autoKeywords = services.extractJDKeywords(content);
+        const mergedKeywords = [...new Set([...explicitKeywords, ...autoKeywords])].slice(0, 24);
+        const company = asTrimmedString(args.company) ?? existing?.company ?? '';
+        const notes = asTrimmedString(args.notes) ?? existing?.notes;
+
+        const saved = store.saveJD({
+          ...(id !== undefined ? { id } : {}),
+          title,
+          company,
+          pool,
+          content,
+          keywords: mergedKeywords,
+          ...(notes !== undefined ? { notes } : {}),
+        });
+        const jds = store.listJDs();
+
+        return {
+          ok: true,
+          action: 'save',
+          jd: saved,
+          jds,
+          ...(saved.pool === 'protected'
+            ? {
+                poolReminder:
+                  '[保护池提醒] 该岗位已存入「保护池 (protected)」保险箱：大厂通常有 3~6 个月挂历冷却期，强烈建议先在「练兵池 (practice)」用 v0.1~v0.2 刷够 5 场面试并迭代至 v0.3 后再投递！',
+              }
+            : {}),
+        };
+      }
+
+      throw new Error(`Unsupported reversume_jd_manage action: "${action}"`);
+    },
+  };
+
+  // 5. reversume_write_typst (Compiler Hard-Check Gate)
+  const writeTypstTool: DshToolDefinition = {
+    name: 'reversume_write_typst',
+    description:
+      'Compiler Hard-Check Gate for writing .reversume/versions/<id>.typ + <id>.meta.json. Compiles typstCode FIRST via TypstEngine and enforces anti-mistake rules (no Markdown **bold**, escaped \\@ in emails): if compilation fails, existing .typ on disk is NEVER overwritten and exact line/column diagnostics + Chinese fix hints are returned so you can fix syntax immediately. On success, saves the version and returns 1-page layout telemetry (pageCount, fillRatio, overflowPt, verdict, and protected-pool warnings).',
+    parameters: {
+      type: 'object',
+      required: ['id', 'typstCode'],
+      properties: {
+        id: {
+          type: 'string',
+          description: 'Version identifier / filename stem (e.g. "v0.1-data-analyst" or "v0.2-retro").',
+        },
+        typstCode: {
+          type: 'string',
+          description:
+            'Complete Typst resume source starting with `#import "style.typ": *` and the `// === @reversume-config ===` block.',
+        },
+        name: {
+          type: 'string',
+          description: 'Human-readable version label shown in Reversume Studio (e.g. "数据分析实习 V0.1").',
+        },
+        versionTag: {
+          type: 'string',
+          description: 'Iteration tag such as "v0.1", "v0.2", or "v0.3" (defaults to tag inferred from id or "v0.1").',
+        },
+        jdId: {
+          type: 'string',
+          description: 'Optional target JD ID from .reversume/jds/ that this resume version is tailored for.',
+        },
+        parentId: {
+          type: 'string',
+          description: 'Optional previous version ID when evolving e.g. v0.1 -> v0.2 after interview retro.',
+        },
+        notes: {
+          type: 'string',
+          description: 'Optional tailoring summary or 10-minute interview retro notes.',
+        },
+        dryRun: {
+          type: 'boolean',
+          description: 'When true, runs the compiler gate and returns layout telemetry without writing to disk.',
+        },
+        cwd: {
+          type: 'string',
+          description: 'Optional workspace directory override.',
+        },
+      },
+    },
+    output: {
+      schema: OPEN_JSON_OBJECT_SCHEMA,
+      render: (_args, value) => {
+        const v = asRecord(value);
+        if (v.ok !== true) {
+          const formatted = typeof v.formattedDiagnostics === 'string' ? v.formattedDiagnostics : '';
+          return renderTextAndJson(
+            `[编译门禁拦截] Typst 编译器硬门禁拦截（未覆盖磁盘上的有效 .typ 文件）！请立即按以下行号与中文提示修复语法后重试：\n${formatted}`,
+            value,
+          );
+        }
+        const verdictText = typeof v.verdictBanner === 'string' ? v.verdictBanner : String(v.fillPercent ?? '');
+        const poolWarn =
+          typeof v.protectedPoolWarning === 'string' && v.protectedPoolWarning.length > 0
+            ? `\n${v.protectedPoolWarning}`
+            : '';
+        return renderTextAndJson(`[编译通过] Typst 编译通过并落盘：${verdictText}${poolWarn}`, value);
+      },
+    },
+    async execute(rawArgs, exec) {
+      exec?.signal?.throwIfAborted();
+      const args = asRecord(rawArgs);
+      const store = resolveStore(ctx, services, args, exec);
+
+      const rawId = asTrimmedString(args.id);
+      const typstCode = typeof args.typstCode === 'string' ? args.typstCode : '';
+      if (!rawId) {
+        throw new Error('reversume_write_typst requires a non-empty version "id".');
+      }
+      const cleanId = rawId.replace(/\.typ$/iu, '').replace(/[^a-zA-Z0-9._-\u4e00-\u9fa5]/gu, '-');
+      if (!typstCode.trim()) {
+        throw new Error('reversume_write_typst requires non-empty "typstCode".');
+      }
+
+      const existingVersion = store.readVersion(cleanId);
+      const versionTag = inferVersionTag(
+        cleanId,
+        asTrimmedString(args.versionTag) ?? existingVersion?.meta.versionTag,
+      );
+      const jdId = asTrimmedString(args.jdId) ?? existingVersion?.meta.jdId;
+      const linkedJd =
+        jdId !== undefined
+          ? store.getJD(jdId)
+          : (() => {
+              const allJds = store.listJDs();
+              return allJds.length === 1 ? allJds[0] : undefined;
+            })();
+
+      // Step 1: Static anti-mistake lint + Real TypstEngine compilation BEFORE touching disk!
+      const preCheckErrors = detectTypstAntiMistakes(typstCode);
+      const report = await services.typstEngine.compile(typstCode, {
+        workspaceDir: store.workspaceDir,
+        includePdf: true,
+      });
+      const diagnostics = mergeDiagnostics(preCheckErrors, report.diagnostics ?? []);
+      const hasHardErrors = !report.ok || diagnostics.some((d) => d.severity === 'error');
+
+      if (hasHardErrors) {
+        const formattedDiagnostics = formatDiagnosticsMarkdown(diagnostics);
+        return {
+          ok: false,
+          saved: false,
+          preservedExistingFile: existingVersion !== undefined,
+          id: cleanId,
+          versionTag,
+          errorCode: 'TYPST_HARD_GATE_REJECTED',
+          message:
+            '[编译门禁拦截] Typst 编译器硬门禁拦截：存在语法错误或禁用 Markdown 写法，未写入/未覆盖 .typ 文件。请根据 diagnostics 中的 line/column 与 hintZh 修复后重新调用 reversume_write_typst。',
+          diagnostics,
+          formattedDiagnostics,
+        };
+      }
+
+      // Step 2: Build telemetry & layout verdict (including Protected Pool warning!)
+      const compiledAt = report.compiledAt || new Date().toISOString();
+      const telemetry: CompileTelemetry = {
+        ok: true,
+        pageCount: report.pageCount,
+        fillRatio: report.fillRatio,
+        pageHeightsPt: report.pageHeightsPt,
+        overflowPt: report.overflowPt,
+        compiledAt,
+        diagnosticsCount: diagnostics.length,
+      };
+
+      const existingVersions = store.listVersions();
+      const totalVersionsAfter = existingVersions.some((v) => v.id === cleanId)
+        ? existingVersions.length
+        : existingVersions.length + 1;
+
+      const verdict = evaluateLayoutVerdict(telemetry, {
+        ...(linkedJd !== undefined ? { jdPool: linkedJd.pool } : {}),
+        versionTag,
+        totalVersions: totalVersionsAfter,
+      });
+
+      const fillPercentNum = Math.round(telemetry.fillRatio * 100);
+      const fillPercent = `${fillPercentNum}%`;
+
+      let actionableVerdict = verdict.summaryZh;
+      if (telemetry.pageCount === 1 && telemetry.fillRatio >= 0.65 && telemetry.fillRatio < 0.75) {
+        actionableVerdict = `[偏松] SLIGHTLY SPARSE (${fillPercent})：单页未溢出，但距离 85%~96% 黄金饱满度偏松，可适当补充一条 STAR 量化要点或调松 @reversume-config 行距。`;
+      } else if (telemetry.pageCount === 1 && telemetry.fillRatio >= 0.75 && telemetry.fillRatio <= 0.98) {
+        actionableVerdict = `[理想] IDEAL 1-PAGE FIT (${fillPercent})：严格单页且版面饱满度处于理想区间！`;
+      }
+
+      const protectedPoolWarning = verdict.protectedPoolWarning
+        ? `PROTECTED POOL WARNING | ${verdict.protectedPoolWarning}`
+        : undefined;
+
+      // Step 3: Persist `.typ` + `.meta.json` unless dryRun
+      const dryRun = args.dryRun === true;
+      let savedMeta = existingVersion?.meta;
+      if (!dryRun) {
+        store.ensureInitialized({ seedStarter: false });
+        const parentId = asTrimmedString(args.parentId) ?? existingVersion?.meta.parentId;
+        const notes = asTrimmedString(args.notes) ?? existingVersion?.meta.notes;
+        const name =
+          asTrimmedString(args.name) ??
+          existingVersion?.meta.name ??
+          (linkedJd ? `${linkedJd.title} (${versionTag.toUpperCase()})` : `${cleanId}`);
+        savedMeta = store.saveVersion(cleanId, typstCode, {
+          name,
+          versionTag,
+          ...(linkedJd?.id !== undefined ? { jdId: linkedJd.id } : jdId !== undefined ? { jdId } : {}),
+          ...(parentId !== undefined ? { parentId } : {}),
+          ...(notes !== undefined ? { notes } : {}),
+          lastCompile: telemetry,
+        });
+      }
+
+      return {
+        ok: true,
+        saved: !dryRun,
+        id: cleanId,
+        versionTag,
+        ...(savedMeta !== undefined ? { meta: savedMeta } : {}),
+        pageCount: telemetry.pageCount,
+        fillRatio: Number(telemetry.fillRatio.toFixed(4)),
+        fillPercent,
+        overflowPt: Number(telemetry.overflowPt.toFixed(2)),
+        pageHeightsPt: telemetry.pageHeightsPt,
+        pdfByteLength: report.pdfBytes?.byteLength ?? 0,
+        verdict: {
+          ...verdict,
+          ...(protectedPoolWarning !== undefined ? { protectedPoolWarning } : {}),
+        },
+        verdictBanner: actionableVerdict,
+        ...(protectedPoolWarning !== undefined ? { protectedPoolWarning } : {}),
+        diagnostics,
+      };
+    },
+  };
+
+  // 6. reversume_application_manage
+  const applicationManageTool: DshToolDefinition = {
+    name: 'reversume_application_manage',
+    description:
+      'List application funnel metrics & records, create/update job applications (with optional 1-click markAppliedNow timestamping), advance interview stages with timestamped timeline entries, or delete records in .reversume/applications.jsonl.',
+    parameters: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['list', 'save', 'advance', 'delete'],
+          description: 'Operation to run on .reversume/applications.jsonl.',
+        },
+        id: {
+          type: 'string',
+          description:
+            'Application record ID (required for advance/delete; optional on save to update an existing record).',
+        },
+        jdId: {
+          type: 'string',
+          description: 'Optional linked JD ID from .reversume/jds/.',
+        },
+        company: {
+          type: 'string',
+          description: 'Company name (required when creating a new record via action="save").',
+        },
+        roleTitle: {
+          type: 'string',
+          description: 'Target role title (required when creating a new record via action="save").',
+        },
+        pool: {
+          type: 'string',
+          enum: ['practice', 'protected'],
+          description: '"practice" (练兵池) or "protected" (保护池). Defaults to "practice".',
+        },
+        versionId: {
+          type: 'string',
+          description: 'Optional resume version ID used for this application.',
+        },
+        versionTag: {
+          type: 'string',
+          description: 'Optional resume version tag (e.g. "v0.1", "v0.2", "v0.3").',
+        },
+        channel: {
+          type: 'string',
+          description: 'Application channel (e.g. "Boss 直聘", "实习僧", "牛客网", "官网网申", "内推").',
+        },
+        status: {
+          type: 'string',
+          enum: [...APPLICATION_STATUSES],
+          description:
+            'Application status: planned | applied | viewed | interviewing | offer | rejected.',
+        },
+        appliedAt: {
+          type: 'string',
+          description: 'Optional ISO timestamp for when the resume was submitted.',
+        },
+        markAppliedNow: {
+          type: 'boolean',
+          description:
+            'When true on action="save", marks status as "applied", stamps appliedAt, and appends an "已投递" timeline entry.',
+        },
+        interviewStage: {
+          type: 'string',
+          description: 'Current interview stage label (e.g. "笔试", "一面", "二面", "HR 面").',
+        },
+        nextInterviewAt: {
+          type: 'string',
+          description: 'Optional scheduled time string for the next interview.',
+        },
+        note: {
+          type: 'string',
+          description: 'Milestone note appended to timeline when action="advance".',
+        },
+        notes: {
+          type: 'string',
+          description: 'General application notes when action="save".',
+        },
+        at: {
+          type: 'string',
+          description: 'Optional ISO timestamp for the timeline entry when action="advance".',
+        },
+        cwd: {
+          type: 'string',
+          description: 'Optional workspace directory override.',
+        },
+      },
+    },
+    output: {
+      schema: OPEN_JSON_OBJECT_SCHEMA,
+      render: (_args, value) => {
+        const v = asRecord(value);
+        const action = String(v.action ?? 'list');
+        const funnel = asRecord(v.funnel);
+        const total = String(funnel.total ?? (Array.isArray(v.applications) ? v.applications.length : 0));
+        const applied = String(funnel.appliedCount ?? 0);
+        const interviewing = String(funnel.interviewCount ?? 0);
+        const offers = String(funnel.offerCount ?? 0);
+        return renderTextAndJson(
+          `[投递看板] 投递进度管理 (${action}) — 共 ${total} 条（已投 ${applied} / 进面 ${interviewing} / Offer ${offers}）`,
+          value,
+        );
+      },
+    },
+    isConcurrencySafe: (rawArgs) => {
+      const action = asTrimmedString(asRecord(rawArgs).action);
+      return action === 'list';
+    },
+    async execute(rawArgs, exec) {
+      exec?.signal?.throwIfAborted();
+      const args = asRecord(rawArgs);
+      const store = resolveStore(ctx, services, args, exec);
+      const action = asTrimmedString(args.action) ?? 'list';
+
+      const buildFunnel = (apps: ReturnType<WorkspaceStoreContract['listApplications']>) => {
+        const byStatus: Record<ApplicationStatus, number> = {
+          planned: 0,
+          applied: 0,
+          viewed: 0,
+          interviewing: 0,
+          offer: 0,
+          rejected: 0,
+        };
+        const byPool: Record<JDPool, number> = {
+          practice: 0,
+          protected: 0,
+        };
+        for (const app of apps) {
+          byStatus[app.status] = (byStatus[app.status] ?? 0) + 1;
+          byPool[app.pool] = (byPool[app.pool] ?? 0) + 1;
+        }
+        const appliedCount = apps.filter((a) => a.status !== 'planned').length;
+        const interviewCount = byStatus.interviewing + byStatus.offer;
+        const offerCount = byStatus.offer;
+        return {
+          total: apps.length,
+          byStatus,
+          byPool,
+          appliedCount,
+          interviewCount,
+          offerCount,
+          interviewRate:
+            appliedCount > 0 ? Number((interviewCount / appliedCount).toFixed(3)) : 0,
+        };
+      };
+
+      const parseStatus = (raw: unknown): ApplicationStatus | undefined => {
+        const s = asTrimmedString(raw);
+        if (!s) return undefined;
+        return (APPLICATION_STATUSES as readonly string[]).includes(s)
+          ? (s as ApplicationStatus)
+          : undefined;
+      };
+
+      if (action === 'list') {
+        const applications = store.listApplications();
+        return {
+          ok: true,
+          action: 'list',
+          funnel: buildFunnel(applications),
+          applications,
+        };
+      }
+
+      if (action === 'save') {
+        store.ensureInitialized({ seedStarter: false });
+        const id = asTrimmedString(args.id);
+        const existing = id ? store.getApplication(id) : undefined;
+        const company = asTrimmedString(args.company) ?? existing?.company;
+        const roleTitle = asTrimmedString(args.roleTitle) ?? existing?.roleTitle;
+        if (!company || !roleTitle) {
+          throw new Error(
+            'reversume_application_manage(action="save") requires non-empty "company" and "roleTitle".',
+          );
+        }
+        const poolRaw = asTrimmedString(args.pool);
+        const pool: JDPool =
+          poolRaw === 'protected' || poolRaw === 'practice'
+            ? poolRaw
+            : (existing?.pool ?? 'practice');
+        const status = parseStatus(args.status);
+        const jdId = asTrimmedString(args.jdId);
+        const versionId = asTrimmedString(args.versionId);
+        const versionTag = asTrimmedString(args.versionTag);
+        const channel = asTrimmedString(args.channel);
+        const appliedAt = asTrimmedString(args.appliedAt);
+        const interviewStage = asTrimmedString(args.interviewStage);
+        const nextInterviewAt = asTrimmedString(args.nextInterviewAt);
+        const notes = asTrimmedString(args.notes);
+
+        const saved = store.saveApplication(
+          {
+            ...(id !== undefined ? { id } : {}),
+            ...(jdId !== undefined ? { jdId } : {}),
+            company,
+            roleTitle,
+            pool,
+            ...(versionId !== undefined ? { versionId } : {}),
+            ...(versionTag !== undefined ? { versionTag } : {}),
+            ...(channel !== undefined ? { channel } : {}),
+            ...(status !== undefined ? { status } : {}),
+            ...(appliedAt !== undefined ? { appliedAt } : {}),
+            ...(interviewStage !== undefined ? { interviewStage } : {}),
+            ...(nextInterviewAt !== undefined ? { nextInterviewAt } : {}),
+            ...(notes !== undefined ? { notes } : {}),
+          },
+          { markAppliedNow: args.markAppliedNow === true },
+        );
+        const applications = store.listApplications();
+        return {
+          ok: true,
+          action: 'save',
+          application: saved,
+          funnel: buildFunnel(applications),
+          applications,
+        };
+      }
+
+      if (action === 'advance') {
+        const id = asTrimmedString(args.id);
+        if (!id) {
+          throw new Error('reversume_application_manage(action="advance") requires "id".');
+        }
+        const status = parseStatus(args.status);
+        const interviewStage = asTrimmedString(args.interviewStage);
+        const nextInterviewAt = asTrimmedString(args.nextInterviewAt);
+        const note = asTrimmedString(args.note);
+        const at = asTrimmedString(args.at);
+
+        const updated = store.advanceApplication({
+          id,
+          ...(status !== undefined ? { status } : {}),
+          ...(interviewStage !== undefined ? { interviewStage } : {}),
+          ...(nextInterviewAt !== undefined ? { nextInterviewAt } : {}),
+          ...(note !== undefined ? { note } : {}),
+          ...(at !== undefined ? { at } : {}),
+        });
+        const applications = store.listApplications();
+        if (!updated) {
+          return {
+            ok: false,
+            action: 'advance',
+            error: `Application "${id}" not found.`,
+            funnel: buildFunnel(applications),
+            applications,
+          };
+        }
+        return {
+          ok: true,
+          action: 'advance',
+          application: updated,
+          funnel: buildFunnel(applications),
+          applications,
+        };
+      }
+
+      if (action === 'delete') {
+        const id = asTrimmedString(args.id);
+        if (!id) {
+          throw new Error('reversume_application_manage(action="delete") requires "id".');
+        }
+        const deleted = store.deleteApplication(id);
+        const applications = store.listApplications();
+        return {
+          ok: true,
+          action: 'delete',
+          deleted,
+          id,
+          funnel: buildFunnel(applications),
+          applications,
+        };
+      }
+
+      throw new Error(`Unsupported reversume_application_manage action: "${action}"`);
+    },
+  };
+
+  return [
+    importDocTool,
+    xplibQueryTool,
+    xplibUpsertTool,
+    jdManageTool,
+    writeTypstTool,
+    applicationManageTool,
+  ];
+}
+
+/**
+ * Register all model-facing Reversume tools on `ctx.tools`.
+ */
+export function registerReversumeTools(
+  ctx: ToolsHostContext,
+  services: ReversumeHostServices,
+): () => void {
+  const toolsService =
+    typeof ctx?.get === 'function'
+      ? (ctx.get('tools') as ToolsServiceLike | undefined)
+      : ctx?.tools;
+  if (!toolsService || typeof toolsService.register !== 'function') {
+    return () => {};
+  }
+
+  const definitions = createReversumeToolDefinitions(ctx, services);
+  const disposers = definitions.map((def) => toolsService.register(def));
+
+  return () => {
+    for (const dispose of disposers) {
+      dispose?.();
+    }
+  };
+}

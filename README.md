@@ -1,0 +1,101 @@
+<p align="center">
+  <img src="./assets/readme/hero.svg" width="100%" alt="dsh-reversume（逆向简历）— 基于 Typst 编译器硬门禁、双档经历库与三大求职专家 Copilot 的 DeepSeek Harness Web 求职简历工作台插件">
+</p>
+
+<p align="center">
+  <a href="https://blog.sheyiyuan.com/posts/how-to-get-better-resume-by-ai/">配套方法论指南</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#逆向闭环工作流">闭环工作流</a> ·
+  <a href="#核心能力">核心能力</a> ·
+  <a href="#三大内置求职专家">求职专家</a> ·
+  <a href="#致谢与开源协议">致谢与协议</a>
+</p>
+
+**dsh-reversume（逆向简历）** 是面向 **DeepSeek Harness (DSH) Web** 的求职简历工作台插件。它以真实目标 JD 为起点，通过**分池求职策略**、**双档经历库（XP Lib）**、**内嵌三大求职专家 Copilot 侧栏**与 **Typst 编译器硬门禁**，把「查 JD → 挖真实经历 → 严控单页 A4 排版」做成一体化闭环，杜绝 AI 幻觉捏造与排版失控。
+
+> **配套方法论与食用指南**：首次使用建议先阅读配套博客 [《简历的「逆向工程」：没实习没项目，如何用 AI 倒逼自己拿到第一份 Offer》](https://blog.sheyiyuan.com/posts/how-to-get-better-resume-by-ai/)，了解「JD 逆向拆解 → 练兵池 / 保护池分流 → 审讯式深挖 → 10 分钟面试复盘飞轮」的完整思路，再在本工作台中一键落地。
+
+---
+
+## 逆向闭环工作流
+
+<p align="center">
+  <img src="./assets/readme/workflow.svg" width="100%" alt="dsh-reversume 四阶段逆向简历工作流：分池建档、三专家 Copilot 协同、Typst 编译硬门禁、多端交付与本地 .reversume 底座">
+</p>
+
+1. **先分池、再投递**：避免拿未验证的初稿盲投心仪大厂，用「练兵池」试水验证转化率、用「保护池」冷却熔断保护核心机会。
+2. **先深挖、再组装**：通过审讯式单题追问把课程大作业、社团与项目沉淀为无捏造的 STAR 要点，再按目标 JD 从经历库精选组装。
+3. **先编译、再落盘**：所有 AI 生成的简历源码必须通过 `reversume_write_typst` 编译器硬门禁校验，语法报错或超页溢出直接打回重写，稳定收敛在 **严格 1 页、85%–95% 黄金饱满度**。
+
+---
+
+## 核心能力
+
+### 1. 零基础分池建档（Guided Onboarding）
+
+- **两步完成档案采集**：首次进入工作台采集年级、院校专业与可实习时长，提供 **Boss 直聘 / 实习僧 / 牛客网 / 企业校招官网** 零基础查 JD 实操指引。
+- **双池策略分流**：按求职诉求将目标岗位划入 **练兵池（`practice`）**（试水验证转化率与刷实战面经）或 **保护池（`protected`）**（心仪核心大厂，初稿阶段触发冷却期熔断预警）。
+- **无意向探索分支**：尚无明确岗位方向时，可直接进入「先和 AI 聊聊」职业探索路径。
+
+### 2. 三栏全高工作台与实时 A4 预览（Reversume Studio）
+
+- **双模式编辑 + CSS 化排版调节**：支持零基础卡片快编（自动切分 `== 模块` 与 `#cventry` 卡片）与 `.typ` 源码模式；通过顶部排版浮层直接调节字号、行距、页边距、主题色与一键 `#redact` 隐私脱敏，毫秒级刷新 SVG 预览并实时提示单页饱满度。
+- **双档经历库（XP Lib）与版本矩阵**：支持拖拽导入 `.pdf` / `.docx` / `.md` 历史简历（`merge` / `replace` / `snapshot`），分层沉淀原始经历背景（`experience`）与 STAR 量化要点（`bullet`）。
+- **开箱即用多格式导出**：一键导出高清 PDF，或打包导出独立 `.typ` 工程压缩包（内置全套开源中英文字体，离线可复现编译）。
+
+---
+
+## 三大内置求职专家
+
+工作台内置三个 DSH Agent 预设与专属技能，在右侧 Copilot 侧栏按阶段无缝接力：
+
+| 专家预设 | Preset ID | 搭载技能 | 核心职责与硬约束 |
+| --- | --- | --- | --- |
+| **逆向简历 · 评估专家** | `reversume-advisor` | `reversume-advisor` | 无意向职业方向探索、平台精确搜索词推荐、目标 JD 核心能力差距拆解、结合年级定制「练兵池 → 保护池」2–4 周求职路线图 |
+| **逆向简历 · 拷问专家** | `reversume-grill` | `reversume-grill` | 改编自 `grill-me` 单回合单问题追问法，针对 JD 能力缺口逐题深挖课程/社团/项目细节，严守**零捏造红线**沉淀 STAR 要点，并支持 10 分钟面试复盘 |
+| **逆向简历 · 修改专家** | `reversume-editor` | `reversume-editor`<br>`reversume-typst-author` | 从经历库精选对口素材组装定制简历，经 `reversume_write_typst` **Typst 编译硬门禁**拦截 Markdown 混写（`**bold**`）与裸邮箱 `@` 报错，闭环收敛至严格 1 页（85%–95%） |
+
+---
+
+## 快速开始
+
+### 1. 安装依赖与构建验证
+
+```bash
+pnpm install
+pnpm run typecheck
+pnpm run build
+pnpm test
+```
+
+### 2. 挂载到 DSH Web
+
+```bash
+dsh plugin --profile web add link:/path/to/dsh-reversume
+```
+
+<details>
+<summary>查看内置 Agent 工具与仓库结构</summary>
+
+**已注册的 6 个工作区工具**：
+- `reversume_import_doc`：导入 `.pdf` / `.docx` / `.md` 历史简历并解析入库
+- `reversume_xplib_query` / `reversume_xplib_upsert`：查询与维护双档经历库（`experience` + `bullet`）
+- `reversume_jd_manage`：管理目标 JD 与练兵池 / 保护池分流状态
+- `reversume_write_typst`：带 Typst 编译器硬门禁与单页饱满度校验的简历写入工具
+- `reversume_application_manage`：管理投递进度与看板状态
+
+**目录概览**：
+- `src/client/`：Reversume Studio 三栏前端工作台、卡片/源码编辑器、实时预览与 Copilot 侧栏
+- `src/host/`：DSH 插件后端路由、Typst 编译引擎、文档导入器、预设与工具注册
+- `skills/`：三大专家对应的捆绑技能（`reversume-advisor`、`reversume-grill`、`reversume-editor`、`reversume-typst-author`）
+- `assets/typst/` 与 `assets/fonts/`：Typst 简历样式宏（`style.typ`、`fontawesome.typ`、`starter-cn.typ`）及随包分发的开源中英文字体栈
+
+</details>
+
+---
+
+## 致谢与开源协议
+
+- **开源协议**：本项目整体基于 **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** 开源，完整许可证正文见 [LICENSE](./LICENSE)。（注：您使用本工具编写的个人简历内容及编译导出的 PDF/SVG 文档属于您的个人数据，不受 AGPL-3.0 协议传染约束。）
+- **上游简历模板致谢**：内置 Typst 简历排版样式与图标宏（`assets/typst/style.typ`、`assets/typst/fontawesome.typ`）基于 **[ice1000/resume](https://github.com/ice1000/resume)**（作者：Tesla Zhang / `ice1000`，协议：`AGPL-3.0`）修改与二次开发，在此基础上扩展了 `// === @reversume-config ===` CSS 化视觉参数同步、全套内置开源字体栈适配，以及基于 Typst `state` 的 `#redact` 隐私脱敏、`#tech` 主题色高亮与 `#res` 量化成果宏。
+- **内置字体与第三方依赖声明**：本项目随包分发的独立开源字体资产（`Source Han Serif SC`、`Noto Serif`、`TeX Gyre Pagella`、`Font Awesome 6 Free`，详见 [LICENSE-FONTS.txt](./assets/fonts/LICENSE-FONTS.txt)）及全部第三方运行时与构建依赖的版权归属与许可证声明，请参阅 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
