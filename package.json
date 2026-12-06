@@ -1,6 +1,6 @@
 {
   "name": "dsh-reversume",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "逆向简历 (Reversume) — 基于 Typst 编译器硬门禁、双档经历库与 Grill 审讯式深挖的 DSH 求职简历工作台",
   "keywords": [
     "dsh",
