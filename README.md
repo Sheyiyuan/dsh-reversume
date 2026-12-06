@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://blog.sheyiyuan.com/posts/how-to-get-better-resume-by-ai/">配套方法论指南</a> ·
+  <a href="https://www.npmjs.com/package/dsh-reversume">npm</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#逆向闭环工作流">闭环工作流</a> ·
   <a href="#核心能力">核心能力</a> ·
@@ -60,10 +61,17 @@
 
 ## 快速开始
 
-### 方式一：通过 npm 安装到 DSH Web（推荐，发布后可用）
+### 方式一：通过 npm 安装到 DSH Web（推荐）
 
 ```bash
 dsh plugin --profile web add dsh-reversume
+```
+
+升级或卸载插件：
+
+```bash
+dsh plugin --profile web up dsh-reversume
+dsh plugin --profile web remove dsh-reversume
 ```
 
 ### 方式二：从本地源码构建与挂载（开发模式）
