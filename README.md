@@ -8,6 +8,7 @@
   <a href="#逆向闭环工作流">闭环工作流</a> ·
   <a href="#核心能力">核心能力</a> ·
   <a href="#三大内置求职专家">求职专家</a> ·
+  <a href="#隐私与数据安全">隐私说明</a> ·
   <a href="#致谢与开源协议">致谢与协议</a>
 </p>
 
@@ -59,18 +60,20 @@
 
 ## 快速开始
 
-### 1. 安装依赖与构建验证
+### 方式一：通过 npm 安装到 DSH Web（推荐，发布后可用）
+
+```bash
+dsh plugin --profile web add dsh-reversume
+```
+
+### 方式二：从本地源码构建与挂载（开发模式）
 
 ```bash
 pnpm install
 pnpm run typecheck
 pnpm run build
 pnpm test
-```
 
-### 2. 挂载到 DSH Web
-
-```bash
 dsh plugin --profile web add link:/path/to/dsh-reversume
 ```
 
@@ -91,6 +94,14 @@ dsh plugin --profile web add link:/path/to/dsh-reversume
 - `assets/typst/` 与 `assets/fonts/`：Typst 简历样式宏（`style.typ`、`fontawesome.typ`、`starter-cn.typ`）及随包分发的开源中英文字体栈
 
 </details>
+
+---
+
+## 隐私与数据安全
+
+- **本地优先、零遥测**：个人档案、经历库、目标 JD、`.typ` 源码与导出 PDF/SVG 全部保存在本地 `.reversume/` 目录，插件不包含任何埋点或第三方数据回传；Typst 编译全程离线在本地完成。
+- **一键 `#redact` 脱敏**：顶部排版浮层支持一键遮盖姓名、手机号、邮箱等敏感字段，便于安全分享与求助修改。
+- **AI 调用透明**：仅在您主动与 Copilot 对话时，通过您在 DSH 中自行配置的模型服务商发送必要上下文。完整声明请参阅 [PRIVACY.md](./PRIVACY.md)。
 
 ---
 
