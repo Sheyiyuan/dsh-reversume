@@ -16,6 +16,19 @@ import type { TypstBlock } from "./typst-blocks.js";
 
 export const REVERSUME_API_BASE = "/dsh-reversume/api";
 
+export interface PdfTextCheck {
+  text: string;
+  warnings: string[];
+  redacted: boolean;
+}
+
+export interface CheckedPdfExportResponse {
+  ok: true;
+  fileName: string;
+  pdfBase64: string;
+  textCheck: PdfTextCheck;
+}
+
 export type ImportMode = "merge" | "replace" | "snapshot";
 
 export interface ImportSelection {

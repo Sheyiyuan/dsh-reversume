@@ -19,6 +19,7 @@ import {
 import {
   REVERSUME_API_BASE,
   type AdvanceApplicationRequest,
+  type CheckedPdfExportResponse,
   type DeleteApplicationRequest,
   type DeleteJDRequest,
   type DeleteVersionRequest,
@@ -32,6 +33,7 @@ import {
   type UpdateProfileRequest,
   type UpsertXpLibRequest,
 } from "../shared/api-types.js";
+import { checkExportedPdfText } from "./pdf-text-check.js";
 import type { WorkspaceStore } from "./store.js";
 
 export interface WebRouteLike {
@@ -596,6 +598,20 @@ export function registerReversumeRoutes(
     }
 
     const fileName = `${found.meta.name || id}${redactOverride ? "-脱敏版" : ""}.pdf`;
+    if (q.get("textCheck") === "1") {
+      const redacted = redactOverride ?? parseVisualConfig(found.typstCode).redactMode;
+      const textCheck = await checkExportedPdfText(report.pdfBytes, found.typstCode, report.svgs, redacted)
+        .catch(() => ({ text: "", warnings: ["无法自检 PDF 文本，请用 PDF 阅读器复制文字核对。"], redacted }));
+      const payload: CheckedPdfExportResponse = {
+        ok: true,
+        fileName,
+        pdfBase64: Buffer.from(report.pdfBytes).toString("base64"),
+        textCheck,
+      };
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(JSON.stringify(payload));
+      return;
+    }
     res.writeHead(200, {
       "Content-Type": "application/pdf",
       "Content-Length": String(report.pdfBytes.byteLength),

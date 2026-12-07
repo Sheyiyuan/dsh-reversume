@@ -2,6 +2,7 @@ import {
   REVERSUME_API_BASE,
   type AdvanceApplicationRequest,
   type AdvanceApplicationResponse,
+  type CheckedPdfExportResponse,
   type DeleteApplicationResponse,
   type DeleteJDResponse,
   type DeleteVersionResponse,
@@ -109,6 +110,10 @@ export function createApi(cwd: string | undefined) {
     deleteVersion: (id: string) => sendJson<DeleteVersionResponse>("POST", "/versions/delete", { cwd: c, id }),
     pdfUrl: (id: string, redact?: boolean) =>
       withQuery("/versions/pdf", { cwd: c, id, redact: redact === undefined ? undefined : redact ? "1" : "0" }),
+    checkedPdf: (id: string, redact?: boolean) =>
+      getJson<CheckedPdfExportResponse>("/versions/pdf", {
+        cwd: c, id, textCheck: "1", redact: redact === undefined ? undefined : redact ? "1" : "0",
+      }),
     bundleUrl: (id: string) => withQuery("/versions/bundle", { cwd: c, id }),
   };
 }
@@ -136,6 +141,10 @@ export async function downloadFile(url: string, fallbackName: string): Promise<v
   const plain = /filename="?([^";]+)"?/i.exec(disposition);
   if (star) name = decodeURIComponent(star[1]);
   else if (plain) name = plain[1];
+  downloadBlob(blob, name);
+}
+
+export function downloadBlob(blob: Blob, name: string): void {
   const href = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = href;

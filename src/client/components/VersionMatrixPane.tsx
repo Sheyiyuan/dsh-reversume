@@ -53,9 +53,11 @@ function keywordHits(jd: JDRecord, corpus: string): number {
 /** Tab 3 — Target JD pool (practice / protected) & resume version lineage matrix. */
 export function VersionMatrixPane({
   onCreateVersion,
+  onDownloadPdf,
   twoColumn = false,
 }: {
   onCreateVersion: () => void;
+  onDownloadPdf: (id: string) => Promise<void>;
   twoColumn?: boolean;
 }) {
   const {
@@ -200,9 +202,12 @@ export function VersionMatrixPane({
     setBusy(`${kind}:${v.id}`);
     try {
       const base = `${v.name}-${v.versionTag}`.replace(/[\\/:*?"<>|\s]+/g, "_");
-      if (kind === "pdf") await downloadFile(api.pdfUrl(v.id), `${base}.pdf`);
-      else await downloadFile(api.bundleUrl(v.id), `${base}-typst.zip`);
-      toast(kind === "pdf" ? "PDF 已导出" : ".typ 工程包已导出", "success");
+      if (kind === "pdf") {
+        await onDownloadPdf(v.id);
+      } else {
+        await downloadFile(api.bundleUrl(v.id), `${base}-typst.zip`);
+        toast(".typ 工程包已导出", "success");
+      }
     } catch (err) {
       toast(`导出失败：${errorMessage(err)}`, "error");
     } finally {

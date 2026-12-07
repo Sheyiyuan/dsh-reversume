@@ -8,6 +8,7 @@ import http from "node:http";
 import { execFileSync } from "node:child_process";
 import { unzipSync } from "fflate";
 import * as esbuild from "esbuild";
+import { extractText } from "unpdf";
 
 import {
   createReversumeServices,
@@ -433,13 +434,30 @@ test("HTTP API routes (/dsh-reversume/api/*) end-to-end lifecycle", async () => 
     assert.equal(readJson.compileReport.pageCount, 1);
 
     // 6. GET /versions/pdf & GET /versions/bundle
-    const pdfRes = await fetch(
-      `${base}/versions/pdf?id=${encodeURIComponent(starterId)}&cwd=${encodeURIComponent(tmpWs)}`,
-    );
+    const pdfUrl = `${base}/versions/pdf?id=${encodeURIComponent(starterId)}&cwd=${encodeURIComponent(tmpWs)}`;
+    const pdfRes = await fetch(pdfUrl);
     assert.equal(pdfRes.status, 200);
     assert.equal(pdfRes.headers.get("content-type"), "application/pdf");
     const pdfBuf = Buffer.from(await pdfRes.arrayBuffer());
     assert.equal(pdfBuf.subarray(0, 5).toString("latin1"), "%PDF-");
+
+    const { STARTER_PERSONA } = await loadSharedPlaceholders();
+    for (const redact of [false, true]) {
+      const checkRes = await fetch(`${pdfUrl}&textCheck=1&redact=${redact ? "1" : "0"}`);
+      assert.equal(checkRes.status, 200);
+      assert.equal(checkRes.headers.get("cache-control"), "no-store");
+      assert.equal(checkRes.headers.get("access-control-allow-origin"), null);
+      const checked = await checkRes.json();
+      const checkedBytes = Buffer.from(checked.pdfBase64, "base64");
+      assert.equal(checkedBytes.subarray(0, 5).toString("latin1"), "%PDF-");
+      assert.equal(checked.textCheck.redacted, redact);
+      assert.deepEqual(checked.textCheck.warnings, []);
+      assert.ok(checked.textCheck.text.includes("教育背景"));
+      assert.equal(checked.textCheck.text.includes(STARTER_PERSONA.email), !redact);
+      assert.equal(checked.textCheck.text.includes(STARTER_PERSONA.phone), !redact);
+      const actual = await extractText(new Uint8Array(checkedBytes), { mergePages: true });
+      assert.equal(checked.textCheck.text, actual.text.trim());
+    }
 
     const bundleRes = await fetch(
       `${base}/versions/bundle?id=${encodeURIComponent(starterId)}&cwd=${encodeURIComponent(tmpWs)}`,

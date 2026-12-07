@@ -8,7 +8,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import type { WorkspaceStateResponse } from "../../shared/api-types.js";
+import type { PdfTextCheck, WorkspaceStateResponse } from "../../shared/api-types.js";
 import {
   STARTER_VERSION_META,
   UI_PLACEHOLDERS,
@@ -19,7 +19,7 @@ import {
 } from "../../shared/placeholders.js";
 import type { CompileReport, JDRecord, ResumeProfile, VersionMeta, VisualConfig } from "../../shared/schema.js";
 import { parseVisualConfig, updateVisualConfig } from "../../shared/typst-blocks.js";
-import { createApi, downloadFile, errorMessage } from "../api.js";
+import { createApi, downloadBlob, downloadFile, errorMessage } from "../api.js";
 import {
   StudioContext,
   type ActiveDocState,
@@ -37,7 +37,7 @@ import { OnboardingWizard, type OnboardingCompletePayload } from "./OnboardingWi
 import { PreviewCanvas } from "./PreviewCanvas.js";
 import { VersionMatrixPane } from "./VersionMatrixPane.js";
 import { XpLibPane } from "./XpLibPane.js";
-import { Icon, ReversumeArtwork, Segmented, cx, makeId, useDebouncedEffect } from "./ui.js";
+import { Icon, Modal, ReversumeArtwork, Segmented, cx, makeId, useDebouncedEffect } from "./ui.js";
 
 interface Toast {
   id: number;
@@ -124,6 +124,7 @@ export function StudioApp({
   const [compiling, setCompiling] = useState(false);
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState<"pdf" | "bundle" | null>(null);
+  const [pdfExport, setPdfExport] = useState<(PdfTextCheck & { cwd: string | undefined }) | null>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const toastSeq = useRef(0);
@@ -386,6 +387,13 @@ export function StudioApp({
     [setCode],
   );
 
+  const downloadPdf = useCallback(async (id: string) => {
+    const { pdfBase64, fileName, textCheck } = await api.checkedPdf(id);
+    const bytes = Uint8Array.from(atob(pdfBase64), (char) => char.charCodeAt(0));
+    downloadBlob(new Blob([bytes], { type: "application/pdf" }), fileName);
+    setPdfExport({ ...textCheck, cwd });
+  }, [api, cwd]);
+
   const exportFile = useCallback(
     async (kind: "pdf" | "bundle") => {
       const d = docRef.current;
@@ -397,16 +405,19 @@ export function StudioApp({
           if (!ok) toast("当前修改未通过编译，导出的是上次保存的版本", "warn");
         }
         const base = `${d.meta.name}-${d.meta.versionTag}`.replace(/[\\/:*?"<>|\s]+/g, "_");
-        if (kind === "pdf") await downloadFile(api.pdfUrl(d.id), `${base}.pdf`);
-        else await downloadFile(api.bundleUrl(d.id), `${base}-typst.zip`);
-        toast(kind === "pdf" ? "PDF 已导出" : ".typ 工程包已导出（含 style.typ / 字体）", "success");
+        if (kind === "pdf") {
+          await downloadPdf(d.id);
+        } else {
+          await downloadFile(api.bundleUrl(d.id), `${base}-typst.zip`);
+          toast(".typ 工程包已导出（含 style.typ / 字体）", "success");
+        }
       } catch (err) {
         toast(`导出失败：${errorMessage(err)}`, "error");
       } finally {
         setExporting(null);
       }
     },
-    [api, persist, toast],
+    [api, downloadPdf, persist, toast],
   );
 
   const versions = useMemo(() => sortVersions(workspace?.versions ?? []), [workspace?.versions]);
@@ -784,7 +795,11 @@ export function StudioApp({
             </div>
             {tab === "xplib" && <XpLibPane />}
             {tab === "matrix" && (
-              <VersionMatrixPane onCreateVersion={createBlankVersion} twoColumn={workPaneWidth >= 760} />
+              <VersionMatrixPane
+                onCreateVersion={createBlankVersion}
+                onDownloadPdf={downloadPdf}
+                twoColumn={workPaneWidth >= 760}
+              />
             )}
             {tab === "kanban" && <ApplicationKanbanPane />}
           </div>
@@ -938,6 +953,30 @@ export function StudioApp({
             />
           )}
         </div>
+
+        {pdfExport && pdfExport.cwd === cwd && (
+          <Modal
+            title="PDF 文本自检"
+            subtitle={pdfExport.redacted ? "已导出脱敏 PDF。以下是本地提取结果。" : "已导出 PDF。以下是本地提取结果。"}
+            onClose={() => setPdfExport(null)}
+            wide
+            footer={<button type="button" className="rvs-btn" onClick={() => setPdfExport(null)}>关闭</button>}
+          >
+            {pdfExport.warnings.length > 0 ? (
+              <div className="rvs-banner rvs-banner-warn" role="status">
+                <Icon name="warn" size={14} />
+                <ul style={{ margin: 0, paddingInlineStart: 16 }}>
+                  {pdfExport.warnings.map((warning) => <li key={warning}>{warning}</li>)}
+                </ul>
+              </div>
+            ) : (
+              <span>本地检查未发现文本提取异常。</span>
+            )}
+            {pdfExport.text && (
+              <textarea className="rvs-textarea" rows={12} readOnly aria-label="提取的 PDF 文本" value={pdfExport.text} />
+            )}
+          </Modal>
+        )}
 
         <div className="rvs-toasts" aria-live="polite">
           {toasts.map((t) => (
