@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -68,6 +68,7 @@ async function createTestHostServices(workspaceDir) {
   if (existsSync(storeTs) && existsSync(engineTs) && existsSync(importerTs)) {
     const hostOutDir = mkdtempSync(join(tmpdir(), 'reversume-host-peer-'));
     try {
+      symlinkSync(join(PACKAGE_ROOT, 'node_modules'), join(hostOutDir, 'node_modules'), 'junction');
       await esbuild.build({
         entryPoints: [storeTs, engineTs, importerTs],
         outdir: hostOutDir,
@@ -75,16 +76,7 @@ async function createTestHostServices(workspaceDir) {
         platform: 'node',
         format: 'esm',
         target: 'node22',
-        external: [
-          '@myriaddreamin/*',
-          'node:*',
-        ],
-        alias: {
-          '@myriaddreamin/typst-ts-node-compiler': join(
-            PACKAGE_ROOT,
-            'node_modules/@myriaddreamin/typst-ts-node-compiler/index.js',
-          ),
-        },
+        packages: 'external',
       });
       const storeMod = await import(pathToFileURL(join(hostOutDir, 'store.js')).href);
       const engineMod = await import(pathToFileURL(join(hostOutDir, 'typst-engine.js')).href);
@@ -602,6 +594,7 @@ async function createTestHostServices(workspaceDir) {
             id: expId,
             section: 'project',
             title: '云端协作文档组件库（CloudDoc Kit）',
+            subtitle: undefined,
             role: '核心开发者',
             period: '2025.10 - 2026.05',
             summary: rawText.slice(0, 120),
@@ -613,6 +606,7 @@ async function createTestHostServices(workspaceDir) {
             kind: 'bullet',
             id: 'bul-imported-1',
             expId,
+            topic: undefined,
             tags: ['TypeScript', '协同编辑'],
             star: { s: '弱网并发编辑易冲突', t: '主导状态同步', a: '封装20+组件块', r: '首屏性能提升40%' },
             typstSpec: '*无冲突协同*：封装 20+ 结构化文档组件块，首屏响应性能提升 #res[40%]。',
@@ -745,7 +739,7 @@ test('1. Bundled SKILL.md files pass strict validation & register cleanly in DSH
   assert.match(typstAuthor.content, /#redact/);
   assert.match(typstAuthor.content, /\\@/);
   assert.match(typstAuthor.content, /\*\*加粗\*\*/);
-  assert.match(typstAuthor.content, /85%～96%/);
+  assert.match(typstAuthor.content, /85%～95%/);
 
   // Negative frontmatter validation checks
   assert.throws(
@@ -1049,6 +1043,64 @@ test('3. Model tools register in DSH ToolsService & manage Import, XP Lib, and J
   }
 });
 
+test('Typst tool results round-trip without optional fields and reject invalid telemetry before saving', async () => {
+  const { toolsMod } = sharedBuild;
+  const writes = [];
+  const report = {
+    ok: true,
+    pageCount: 1,
+    fillRatio: 0.853,
+    pageHeightsPt: [841.89],
+    overflowPt: 0,
+    compiledAt: new Date().toISOString(),
+    diagnostics: [{ severity: 'warning', message: 'Global warning', line: undefined, column: undefined }],
+  };
+  const store = {
+    listJDs: () => [],
+    listVersions: () => [],
+    readVersion: () => undefined,
+    ensureInitialized() {},
+    saveVersion(id, typstCode, meta) {
+      writes.push({ id, typstCode, meta });
+      return { ...meta, id };
+    },
+  };
+  const services = {
+    resolveWorkspace: () => store,
+    typstEngine: { compile: async () => report },
+  };
+  const tool = toolsMod.createReversumeToolDefinitions({}, services)
+    .find((definition) => definition.name === 'reversume_write_typst');
+  const args = { id: 'resume-v0.1', typstCode: '= Resume' };
+
+  const saved = await tool.execute(args);
+  assert.equal(saved.saved, true);
+  assert.equal(saved.verdict.kind, 'ideal');
+  assert.equal(Object.hasOwn(saved.verdict, 'protectedPoolWarning'), false);
+  assert.equal(Object.hasOwn(saved.diagnostics[0], 'line'), false);
+  assert.equal(Object.hasOwn(saved.diagnostics[0], 'column'), false);
+  assert.match(saved.diagnostics[0].hintZh, /括号/);
+  assert.deepEqual(saved, JSON.parse(JSON.stringify(saved)));
+  assert.equal(writes.length, 1);
+
+  report.fillRatio = 0.77;
+  const preview = await tool.execute({ ...args, dryRun: true });
+  assert.equal(preview.ok, true);
+  assert.equal(preview.saved, false);
+  assert.equal(preview.verdict.kind, 'sparse');
+  assert.match(tool.output.render(args, preview)[0].text, /预览未写入文件/);
+  const sparse = await tool.execute(args);
+  assert.equal(sparse.saved, true);
+  assert.equal(sparse.verdict.kind, 'sparse');
+
+  report.fillRatio = NaN;
+  const invalid = await tool.execute(args);
+  assert.equal(invalid.saved, false);
+  assert.equal(invalid.errorCode, 'TYPST_INVALID_TELEMETRY');
+  assert.deepEqual(invalid, JSON.parse(JSON.stringify(invalid)));
+  assert.equal(writes.length, 2);
+});
+
 test('4. reversume_write_typst Compiler Hard-Gate rejects **bold**, bare @email, & syntax errors without overwriting valid .typ, and emits 1-page / overflow / protected-pool telemetry', async () => {
   const { toolsMod } = sharedBuild;
   const workspaceDir = mkdtempSync(join(tmpdir(), 'reversume-gate-ws-'));
@@ -1164,7 +1216,7 @@ test('4. reversume_write_typst Compiler Hard-Gate rejects **bold**, bare @email,
       validStarterTypst,
     );
 
-    // 4e. >1-Page Overflow Warning Telemetry (`pageCount === 2`)
+    // 4e. Overflow can be measured in a preview and must not replace a valid version.
     const extraEntries = Array.from({ length: 8 }, (_, i) => [
       '#cventry(',
       `  tl: [扩展填充项目经历 ${i + 1}],`,
@@ -1177,19 +1229,22 @@ test('4. reversume_write_typst Compiler Hard-Gate rejects **bold**, bare @email,
     ].join('\n')).join('\n\n');
 
     const overflowTypst = `${validStarterTypst}\n\n== #fa[#project-diagram] 附加项目\n\n${extraEntries}\n`;
-    const overflowRes = await writeTypst.execute(
-      {
-        id: 'resume-overflow-v0.2',
-        versionTag: 'v0.2',
-        typstCode: overflowTypst,
-      },
-      execCtx,
-    );
-    assert.equal(overflowRes.ok, true);
+    const overflowArgs = { id: 'resume-v0.1', typstCode: overflowTypst };
+    const overflowPreview = await writeTypst.execute({ ...overflowArgs, dryRun: true }, execCtx);
+    assert.equal(overflowPreview.ok, true);
+    assert.equal(overflowPreview.saved, false);
+    assert.equal(overflowPreview.verdict.kind, 'overflow');
+
+    const overflowRes = await writeTypst.execute(overflowArgs, execCtx);
+    assert.equal(overflowRes.ok, false);
+    assert.equal(overflowRes.saved, false);
+    assert.equal(overflowRes.errorCode, 'TYPST_LAYOUT_GATE_REJECTED');
+    assert.equal(overflowRes.preservedExistingFile, true);
     assert.ok(overflowRes.pageCount >= 2, `Expected >=2 pages, got ${overflowRes.pageCount}`);
     assert.ok(overflowRes.overflowPt > 0);
     assert.equal(overflowRes.verdict.kind, 'overflow');
     assert.match(overflowRes.verdictBanner, /OVERFLOWED TO 2 PAGES|OVERFLOWED TO/);
+    assert.deepEqual(services.resolveWorkspace(workspaceDir).readVersion('resume-v0.1'), savedDiskBefore);
 
     // 4f. Sparse (<65%) Warning + v0.3 clears protected-pool early-version warning
     const sparseTypst = [

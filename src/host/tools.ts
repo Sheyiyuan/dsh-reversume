@@ -1,11 +1,12 @@
 import { isAbsolute, resolve } from 'node:path';
 import {
   APPLICATION_STATUSES,
+  CompileTelemetrySchema,
+  TypstDiagnosticSchema,
   evaluateLayoutVerdict,
   normalizeResumeSection,
   type ApplicationStatus,
   type BulletRecord,
-  type CompileTelemetry,
   type ExperienceRecord,
   type JDPool,
   type ResumeProfile,
@@ -334,6 +335,36 @@ const OPEN_JSON_OBJECT_SCHEMA: JsonSchemaNode = {
   required: ['ok'],
 };
 
+type ToolJsonValue = null | boolean | number | string | ToolJsonValue[] | { [key: string]: ToolJsonValue };
+
+/** Omit absent optional fields. Reject any other value a JSON round trip would change. */
+function toToolJsonValue(value: unknown, ancestors = new Set<object>()): ToolJsonValue {
+  const invalid = () => new TypeError('Reversume tool result contains a value that cannot be represented as lossless JSON.');
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
+  if (typeof value === 'number' && Number.isFinite(value) && !Object.is(value, -0)) return value;
+  if (typeof value !== 'object' || ancestors.has(value)) throw invalid();
+
+  ancestors.add(value);
+  try {
+    const prototype = Object.getPrototypeOf(value);
+    if (Array.isArray(value)) {
+      if (prototype !== Array.prototype || Reflect.ownKeys(value).length !== value.length + 1) throw invalid();
+      return Array.from(value, (item, index) => {
+        if (!Object.hasOwn(value, index)) throw invalid();
+        return toToolJsonValue(item, ancestors);
+      });
+    }
+    if (prototype !== null && prototype !== Object.prototype) throw invalid();
+    const entries = Object.entries(value);
+    if (entries.length !== Reflect.ownKeys(value).length) throw invalid();
+    return Object.fromEntries(
+      entries.filter(([, item]) => item !== undefined).map(([key, item]) => [key, toToolJsonValue(item, ancestors)]),
+    );
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
 function renderTextAndJson(headline: string, payload: unknown): ContentTextBlock[] {
   return [
     {
@@ -344,7 +375,7 @@ function renderTextAndJson(headline: string, payload: unknown): ContentTextBlock
 }
 
 /**
- * Build all 5 model-facing Reversume tool definitions.
+ * Build the model-facing Reversume tool definitions.
  */
 export function createReversumeToolDefinitions(
   ctx: ToolsHostContext,
@@ -979,7 +1010,7 @@ export function createReversumeToolDefinitions(
   const writeTypstTool: DshToolDefinition = {
     name: 'reversume_write_typst',
     description:
-      'Compiler Hard-Check Gate for writing .reversume/versions/<id>.typ + <id>.meta.json. Compiles typstCode FIRST via TypstEngine and enforces anti-mistake rules (no Markdown **bold**, escaped \\@ in emails): if compilation fails, existing .typ on disk is NEVER overwritten and exact line/column diagnostics + Chinese fix hints are returned so you can fix syntax immediately. On success, saves the version and returns 1-page layout telemetry (pageCount, fillRatio, overflowPt, verdict, and protected-pool warnings).',
+      'Compile and save a one-page Typst resume. Compilation and layout failures preserve the existing version and return diagnostics or layout telemetry. A valid one-page document can be saved outside the 85%–95% recommended fill range. Use dryRun to measure layout, including overflow, without saving.',
     parameters: {
       type: 'object',
       required: ['id', 'typstCode'],
@@ -1015,7 +1046,7 @@ export function createReversumeToolDefinitions(
         },
         dryRun: {
           type: 'boolean',
-          description: 'When true, runs the compiler gate and returns layout telemetry without writing to disk.',
+          description: 'When true, compiles without writing. A compiled multi-page draft returns its overflow verdict and measurements.',
         },
         cwd: {
           type: 'string',
@@ -1028,9 +1059,10 @@ export function createReversumeToolDefinitions(
       render: (_args, value) => {
         const v = asRecord(value);
         if (v.ok !== true) {
-          const formatted = typeof v.formattedDiagnostics === 'string' ? v.formattedDiagnostics : '';
+          const message = typeof v.message === 'string' ? v.message : 'Typst 简历未写入。';
+          const formatted = typeof v.formattedDiagnostics === 'string' ? `\n${v.formattedDiagnostics}` : '';
           return renderTextAndJson(
-            `[编译门禁拦截] Typst 编译器硬门禁拦截（未覆盖磁盘上的有效 .typ 文件）！请立即按以下行号与中文提示修复语法后重试：\n${formatted}`,
+            `[编译门禁拦截] ${message}${formatted}`,
             value,
           );
         }
@@ -1039,7 +1071,8 @@ export function createReversumeToolDefinitions(
           typeof v.protectedPoolWarning === 'string' && v.protectedPoolWarning.length > 0
             ? `\n${v.protectedPoolWarning}`
             : '';
-        return renderTextAndJson(`[编译通过] Typst 编译通过并落盘：${verdictText}${poolWarn}`, value);
+        const status = v.saved === true ? 'Typst 编译通过并落盘' : 'Typst 编译通过，预览未写入文件';
+        return renderTextAndJson(`[编译通过] ${status}：${verdictText}${poolWarn}`, value);
       },
     },
     async execute(rawArgs, exec) {
@@ -1077,36 +1110,46 @@ export function createReversumeToolDefinitions(
         workspaceDir: store.workspaceDir,
         includePdf: true,
       });
-      const diagnostics = mergeDiagnostics(preCheckErrors, report.diagnostics ?? []);
-      const hasHardErrors = !report.ok || diagnostics.some((d) => d.severity === 'error');
+      exec?.signal?.throwIfAborted();
+      const diagnostics = mergeDiagnostics(preCheckErrors, report.diagnostics ?? [])
+        .map((diagnostic) => TypstDiagnosticSchema.parse(diagnostic));
+      const versionIdentity = { id: cleanId, versionTag };
+      const rejected = {
+        ...versionIdentity,
+        ok: false,
+        saved: false,
+        preservedExistingFile: existingVersion !== undefined,
+      };
 
-      if (hasHardErrors) {
-        const formattedDiagnostics = formatDiagnosticsMarkdown(diagnostics);
+      if (!report.ok || diagnostics.some((d) => d.severity === 'error')) {
         return {
-          ok: false,
-          saved: false,
-          preservedExistingFile: existingVersion !== undefined,
-          id: cleanId,
-          versionTag,
+          ...rejected,
           errorCode: 'TYPST_HARD_GATE_REJECTED',
           message:
-            '[编译门禁拦截] Typst 编译器硬门禁拦截：存在语法错误或禁用 Markdown 写法，未写入/未覆盖 .typ 文件。请根据 diagnostics 中的 line/column 与 hintZh 修复后重新调用 reversume_write_typst。',
+            'Typst 编译失败，未写入文件。请根据行列号及中文提示修复后重试。',
           diagnostics,
-          formattedDiagnostics,
+          formattedDiagnostics: formatDiagnosticsMarkdown(diagnostics),
         };
       }
 
-      // Step 2: Build telemetry & layout verdict (including Protected Pool warning!)
-      const compiledAt = report.compiledAt || new Date().toISOString();
-      const telemetry: CompileTelemetry = {
+      const measured = CompileTelemetrySchema.safeParse({
         ok: true,
         pageCount: report.pageCount,
         fillRatio: report.fillRatio,
         pageHeightsPt: report.pageHeightsPt,
         overflowPt: report.overflowPt,
-        compiledAt,
+        compiledAt: report.compiledAt || new Date().toISOString(),
         diagnosticsCount: diagnostics.length,
-      };
+      });
+      if (!measured.success || measured.data.pageCount === 0) {
+        return {
+          ...rejected,
+          errorCode: 'TYPST_INVALID_TELEMETRY',
+          message: 'Typst 返回了无效的版面测量数据，未写入文件。',
+          diagnostics,
+        };
+      }
+      const telemetry = measured.data;
 
       const existingVersions = store.listVersions();
       const totalVersionsAfter = existingVersions.some((v) => v.id === cleanId)
@@ -1119,22 +1162,35 @@ export function createReversumeToolDefinitions(
         totalVersions: totalVersionsAfter,
       });
 
-      const fillPercentNum = Math.round(telemetry.fillRatio * 100);
-      const fillPercent = `${fillPercentNum}%`;
-
-      let actionableVerdict = verdict.summaryZh;
-      if (telemetry.pageCount === 1 && telemetry.fillRatio >= 0.65 && telemetry.fillRatio < 0.75) {
-        actionableVerdict = `[偏松] SLIGHTLY SPARSE (${fillPercent})：单页未溢出，但距离 85%~96% 黄金饱满度偏松，可适当补充一条 STAR 量化要点或调松 @reversume-config 行距。`;
-      } else if (telemetry.pageCount === 1 && telemetry.fillRatio >= 0.75 && telemetry.fillRatio <= 0.98) {
-        actionableVerdict = `[理想] IDEAL 1-PAGE FIT (${fillPercent})：严格单页且版面饱满度处于理想区间！`;
-      }
-
       const protectedPoolWarning = verdict.protectedPoolWarning
         ? `PROTECTED POOL WARNING | ${verdict.protectedPoolWarning}`
         : undefined;
+      const layout = {
+        pageCount: telemetry.pageCount,
+        fillRatio: Number(telemetry.fillRatio.toFixed(4)),
+        fillPercent: `${Math.round(telemetry.fillRatio * 100)}%`,
+        overflowPt: Number(telemetry.overflowPt.toFixed(2)),
+        pageHeightsPt: telemetry.pageHeightsPt,
+        pdfByteLength: report.pdfBytes?.byteLength ?? 0,
+        verdict: {
+          ...verdict,
+          ...(protectedPoolWarning !== undefined ? { protectedPoolWarning } : {}),
+        },
+        verdictBanner: verdict.summaryZh,
+        ...(protectedPoolWarning !== undefined ? { protectedPoolWarning } : {}),
+        diagnostics,
+      };
 
-      // Step 3: Persist `.typ` + `.meta.json` unless dryRun
       const dryRun = args.dryRun === true;
+      if (!dryRun && verdict.kind === 'overflow') {
+        return {
+          ...rejected,
+          ...layout,
+          errorCode: 'TYPST_LAYOUT_GATE_REJECTED',
+          message: `简历超出一页，未写入文件。${verdict.summaryZh}`,
+        };
+      }
+
       let savedMeta = existingVersion?.meta;
       if (!dryRun) {
         store.ensureInitialized({ seedStarter: false });
@@ -1155,24 +1211,11 @@ export function createReversumeToolDefinitions(
       }
 
       return {
+        ...versionIdentity,
+        ...layout,
         ok: true,
         saved: !dryRun,
-        id: cleanId,
-        versionTag,
         ...(savedMeta !== undefined ? { meta: savedMeta } : {}),
-        pageCount: telemetry.pageCount,
-        fillRatio: Number(telemetry.fillRatio.toFixed(4)),
-        fillPercent,
-        overflowPt: Number(telemetry.overflowPt.toFixed(2)),
-        pageHeightsPt: telemetry.pageHeightsPt,
-        pdfByteLength: report.pdfBytes?.byteLength ?? 0,
-        verdict: {
-          ...verdict,
-          ...(protectedPoolWarning !== undefined ? { protectedPoolWarning } : {}),
-        },
-        verdictBanner: actionableVerdict,
-        ...(protectedPoolWarning !== undefined ? { protectedPoolWarning } : {}),
-        diagnostics,
       };
     },
   };
@@ -1455,7 +1498,7 @@ export function createReversumeToolDefinitions(
     },
   };
 
-  return [
+  const definitions = [
     importDocTool,
     xplibQueryTool,
     xplibUpsertTool,
@@ -1463,6 +1506,12 @@ export function createReversumeToolDefinitions(
     writeTypstTool,
     applicationManageTool,
   ];
+  return definitions.map<DshToolDefinition>((definition) => ({
+    ...definition,
+    async execute(args, exec) {
+      return toToolJsonValue(await definition.execute(args, exec));
+    },
+  }));
 }
 
 /**

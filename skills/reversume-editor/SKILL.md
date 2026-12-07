@@ -42,12 +42,12 @@ whenToUse: "Use whenever composing a new tailored resume version from XP Lib, tu
 1. **严禁绕过编译门禁**：
    - 所有简历版本的创建与修改**必须且只能**通过调用 `reversume_write_typst` 工具完成，绝不允许使用通用文件写入工具直接改写 `.reversume/versions/*.typ`！
 2. **编译报错零容忍自愈循环**：
-   - 若 `reversume_write_typst` 返回 `ok: false`（`TYPST_HARD_GATE_REJECTED`），仔细阅读返回的 `diagnostics` 行号、列号与 `hintZh` 中文提示，当场修复语法后立即再次调用 `reversume_write_typst`，直到 `ok: true`。
+   - 若 `reversume_write_typst` 返回 `TYPST_HARD_GATE_REJECTED`，按 `diagnostics` 的行列号及 `hintZh` 修复语法。若返回 `TYPST_LAYOUT_GATE_REJECTED`，用返回的页数和溢出量检查版面。两种情况都保留已有版本。可以先用 `dryRun: true` 查看调整效果，再正式保存。
 3. **单页黄金饱满度（85%～95%）闭环收敛**：
    每次 `ok: true` 后，必须检查返回的真实版面遥测 `pageCount` 与 `fillRatio`，未达标前主动在同一轮内继续微调重编：
    - **当 `pageCount > 1`（换页溢出红线）**：绝不允许交付 2 页简历！优先合并精简次要要点的冗余字句、砍掉末尾孤行，再按需在安全范围内温和收紧 `@reversume-config`（如 `leading: 0.78em`、`list-spacing: 0.82em`、`margin-y: 0.8cm`、`font-size: 9.5pt`，正文字号严禁低于 `9.0pt`），重调 `reversume_write_typst` 直至 `pageCount === 1`。
-   - **当 `pageCount === 1` 但 `fillRatio < 0.82`（下半页偏空）**：优先从 `xp-lib.jsonl` 补充对口次优项目、主修核心课程或细化现有要点的技术验证动作；辅以适度调舒展 `@reversume-config`（如 `font-size: 10.2pt`、`leading: 0.92em`、`list-spacing: 1.02em`、`margin-y: 1.1cm`），使版面稳稳落在 **85%～95%**。
-   - **当 `fillRatio > 0.96`（逼近底边临界）**：微收 `list-spacing` 或精简 1 行文字，留出舒适的页底视觉呼吸感。
+   - **`pageCount === 1` 且 `fillRatio < 0.85` 时**，优先从 `xp-lib.jsonl` 补充相关项目、主修课程或已核实的技术验证细节。可适度调大 `@reversume-config` 的字号、行距或上下页边距。
+   - **`fillRatio > 0.95` 时**，微收 `list-spacing` 或精简一行文字，为页底留出空间。
 
 ---
 

@@ -92,8 +92,8 @@ whenToUse: "Use whenever the user wants to craft, tailor, diagnose, or iterate a
 1. **先加载排版技能**：调用 `skill` 工具加载 `reversume-typst-author`，严格遵循 `style.typ` 宏规范与 5 条 Typst 防错铁律（单星号 `*加粗*`、邮箱转义 `\@`、裸 `$`/`#`/`<` 转义、`- ` 空格、保留 `@reversume-config` 锚点块）。
 2. **朴素克制 + 1 页硬门禁**：在校生与应届生简历**死死控制在 1 页以内**，白底黑字配克制深蓝点缀，砍掉与目标 JD 无关的凑数水经历（在其他岗位加分的社团经历，在硬核研发岗可能反而是扣分噪音）。
 3. **编译硬校验与版面微调**：调用 `reversume_write_typst` 编译并落盘版本（如 `v0.1`）：
-   - 若编译报错（`ok: false`），根据工具返回的行号与中文修复提示立即修好语法重新提交，绝不把坏 `.typ` 留给用户。
-   - 检查返回的版面遥测（`pageCount`、`fillRatio`）：若溢出 2 页（`pageCount > 1`）或过于稀疏（`< 75%`），按 `reversume-typst-author` 剧本裁剪条目或微调 `@reversume-config`，把单页填充率精准打磨到 **85%～96%** 的黄金区间。
+   - 若编译失败并返回诊断，根据行号与中文修复提示修正语法后再提交。
+   - 超过 1 页时工具会返回 `pageCount`、`overflowPt` 和 `fillRatio`，并拒绝写盘。按 `reversume-typst-author` 裁剪条目或微调 `@reversume-config`。单页填充率低于 85% 或高于 95% 时继续调整，目标为 **85%～95%**。
 4. **保护池熔断警告（Protected Pool Warning）**：
    - 若当前绑定的 JD 为 `pool: "protected"` 且版本尚处于 `v0.1`（未经练兵池实战打磨），你必须在交付时发出醒目警告：**提醒用户切勿直接拿 `v0.1` 硬闯保护池大厂（谨防挂掉锁进 3～6 个月冷却期），建议先拿该简历去「练兵池」跨平台海投 50～100 家做 A/B 测试、刷满 5 场实战面试迭代到 `v0.3` 后再出击！**
 

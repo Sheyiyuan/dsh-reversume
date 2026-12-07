@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { UI_PLACEHOLDERS } from "../../shared/placeholders.js";
-import type { CompileTelemetry, JDRecord, VersionMeta } from "../../shared/schema.js";
+import { evaluateLayoutVerdict, type CompileTelemetry, type JDRecord, type LayoutVerdictKind, type VersionMeta } from "../../shared/schema.js";
 import { Icon, ReversumeArtwork, type IconName } from "./icons.js";
 
 export { Icon, ReversumeArtwork, type IconName };
@@ -50,34 +50,18 @@ export interface PageHealth {
   pulse: boolean;
 }
 
-/**
- * The one-page iron rule as a flat status badge (strictly zero emoji characters):
- * green when one full page (>= 70%), amber when sparse, red on overflow or compile failure.
- */
+const PAGE_HEALTH: Record<LayoutVerdictKind, Omit<PageHealth, "label">> = {
+  ideal: { tone: "ok", detail: "单页饱满度处于建议区间。", pulse: false },
+  sparse: { tone: "warn", detail: "页面下方留白偏多，可补充量化 STAR 要点或使用「舒展」版式。", pulse: false },
+  dense: { tone: "warn", detail: "页面接近填满，可精简次要内容或收紧间距。", pulse: false },
+  overflow: { tone: "err", detail: "请删减次要要点或使用「紧凑一页」版式，收拢为一页。", pulse: true },
+  error: { tone: "err", detail: "按行号与中文修复提示修正 Typst 语法后会自动重编译。", pulse: true },
+};
+
 export function pageHealth(t: Pick<CompileTelemetry, "ok" | "pageCount" | "fillRatio" | "overflowPt"> | undefined): PageHealth {
   if (!t) return { tone: "idle", label: "未编译", detail: "等待首次编译…", pulse: false };
-  if (!t.ok) {
-    return { tone: "err", label: "编译错误", detail: "Typst 编译失败：按行号与中文修复提示修正后会自动重编译。", pulse: true };
-  }
-  const pct = Math.round(Math.min(t.fillRatio, 1) * 100);
-  if (t.pageCount > 1) {
-    const over = Math.max(1, Math.round(t.overflowPt));
-    return {
-      tone: "err",
-      label: `溢出 ${t.pageCount} 页 (+${over}pt)`,
-      detail: `违反一页铁律：多出约 ${over}pt。请删减次要要点，或打开「版式调节」使用「紧凑一页」预设收拢回 1 页。`,
-      pulse: true,
-    };
-  }
-  if (t.fillRatio >= 0.7) {
-    return { tone: "ok", label: `1 页 · 填充 ${pct}%`, detail: "单页饱满度处于黄金区间，可放心导出。", pulse: false };
-  }
-  return {
-    tone: "warn",
-    label: `1 页 · 偏空 ${pct}%`,
-    detail: "页面下方留白偏多：建议补充量化 STAR 要点，或切换「舒展」排版预设。",
-    pulse: false,
-  };
+  const verdict = evaluateLayoutVerdict(t);
+  return { ...PAGE_HEALTH[verdict.kind], label: verdict.badgeText };
 }
 
 /** Blog guardrail: protected-pool (dream company) JD paired with an early resume. */

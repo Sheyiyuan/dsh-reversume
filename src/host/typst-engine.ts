@@ -20,11 +20,7 @@ import type {
 
 const execFileAsync = promisify(execFile);
 
-const FALLBACK_TYPST_BINARIES = [
-  ...(process.env.TYPST_BIN ? [process.env.TYPST_BIN] : []),
-  path.join(os.homedir(), ".local", "bin", "typst"),
-  "typst",
-];
+const LOCAL_TYPST_BIN = path.join(os.homedir(), ".local", "bin", "typst");
 
 function inferChineseFixHint(message: string, sourceLine?: string): string | undefined {
   const msg = message.toLowerCase();
@@ -193,6 +189,58 @@ interface PageSvgMetrics {
   maxContentYPtPerPage: number[];
 }
 
+function measureSvgBottom(svg: string, pageHeight: number): number {
+  const visibleSvg = svg.replace(/<defs\b[^>]*>[\s\S]*?<\/defs>/g, "");
+  const tags = visibleSvg.matchAll(/<\/?g\b[^>]*>|<(?:use|path|line|rect|image|polygon)\b[^>]*>/g);
+  const offsets: number[] = [];
+  let currentY = 0;
+  let maxY = 0;
+
+  for (const [tag] of tags) {
+    if (tag.startsWith("</g")) {
+      currentY -= offsets.pop() ?? 0;
+    } else if (tag.startsWith("<g")) {
+      if (tag.endsWith("/>")) continue;
+      const translate = /transform="translate\(\s*[-0-9.]+\s*(?:,\s*|\s+)([-0-9.]+)\s*\)"/.exec(tag);
+      const matrix = /transform="matrix\(\s*[-0-9.]+\s+[-0-9.]+\s+[-0-9.]+\s+[-0-9.]+\s+[-0-9.]+\s+([-0-9.]+)\s*\)"/.exec(tag);
+      const dy = Number(translate?.[1] ?? matrix?.[1] ?? 0);
+      offsets.push(dy);
+      currentY += dy;
+    } else if (!(tag.startsWith("<path") && currentY === 0 && tag.includes("#ffffff"))) {
+      // Use a small descent allowance for glyphs positioned on the baseline.
+      maxY = Math.max(maxY, Math.min(pageHeight, currentY + 3));
+    }
+  }
+
+  return maxY;
+}
+
+function measurePageLayout(
+  pageCount: number,
+  metrics: Pick<PageSvgMetrics, "pageHeightsPt" | "maxContentYPtPerPage">,
+  marginYPt: number,
+  flowEnd?: { page: number; yPt: number } | null,
+): { fillRatio: number; overflowPt: number } {
+  const usable = Math.max(120, (metrics.pageHeightsPt[0] ?? 841.89) - 2 * marginYPt);
+  const contentBottom = (page: number, fallback: number) => Math.max(
+    metrics.maxContentYPtPerPage[page - 1] ?? fallback,
+    flowEnd?.page === page ? flowEnd.yPt : 0,
+  );
+
+  if (pageCount === 1) {
+    const used = Math.max(0, contentBottom(1, 0) - marginYPt);
+    const fillRatio = Math.round(Math.min(0.995, Math.max(0.02, used / usable)) * 1000) / 1000;
+    return { fillRatio, overflowPt: 0 };
+  }
+
+  let overflow = 0;
+  for (let page = 2; page <= pageCount; page += 1) {
+    overflow += Math.max(12, contentBottom(page, marginYPt + 24) - marginYPt);
+  }
+  const overflowPt = Math.round(overflow * 10) / 10;
+  return { fillRatio: Math.round((1 + overflowPt / usable) * 1000) / 1000, overflowPt };
+}
+
 /**
  * Splits a multi-page SVG emitted by `NodeCompiler.svg(doc)` into per-page standalone SVGs
  * AND computes exact content bounding max-Y per page from nested `<g transform="translate(x, y)">` elements.
@@ -256,7 +304,7 @@ function splitAndMeasureTypstSvg(fullSvg: string, expectedPages: number): PageSv
     return {
       svgs: sanitized ? [sanitized] : [],
       pageHeightsPt: Array.from({ length: Math.max(1, expectedPages) }, () => pageH),
-      maxContentYPtPerPage: Array.from({ length: Math.max(1, expectedPages) }, () => pageH * 0.8),
+      maxContentYPtPerPage: expectedPages === 1 ? [measureSvgBottom(sanitized, pageH)] : [],
     };
   }
 
@@ -266,47 +314,7 @@ function splitAndMeasureTypstSvg(fullSvg: string, expectedPages: number): PageSv
 
   for (const page of pageSlices) {
     pageHeightsPt.push(page.height);
-
-    // Walk nested `<g ...>` stack to accumulate `translate(tx, ty)` and measure max Y of visible elements
-    const tokenRe = /<\/?g\b[^>]*>|<(?:use|path|line|rect|image|polygon)\b[^>]*>/g;
-    const yStack: number[] = [];
-    let currentY = 0;
-    let maxY = 0;
-    let tok: RegExpExecArray | null;
-
-    while ((tok = tokenRe.exec(page.innerGroup)) !== null) {
-      const tag = tok[0];
-      if (tag.startsWith("</g")) {
-        const popped = yStack.pop() ?? 0;
-        currentY -= popped;
-      } else if (tag.startsWith("<g")) {
-        let dy = 0;
-        const trMatch = /transform="translate\(\s*[-0-9.]+\s*(?:,\s*|\s+)([-0-9.]+)\s*\)"/.exec(tag);
-        if (trMatch) {
-          dy = Number.parseFloat(trMatch[1]) || 0;
-        } else {
-          const matMatch = /transform="matrix\(\s*[-0-9.]+\s+[-0-9.]+\s+[-0-9.]+\s+[-0-9.]+\s+[-0-9.]+\s+([-0-9.]+)\s*\)"/.exec(tag);
-          if (matMatch) dy = Number.parseFloat(matMatch[1]) || 0;
-        }
-        if (!tag.endsWith("/>")) {
-          yStack.push(dy);
-          currentY += dy;
-        }
-      } else {
-        // Leaf rendered element (`<use>`, `<path>`, `<line>`, `<image>`, etc.)
-        // Ignore full-page background rect at y=0 with height=page.height
-        if (tag.startsWith("<path") && currentY === 0 && tag.includes("#ffffff")) {
-          continue;
-        }
-        // Account for approx glyph descent (~3pt) on text baselines
-        const effectiveBottom = Math.min(page.height, currentY + 3);
-        if (effectiveBottom > maxY) {
-          maxY = effectiveBottom;
-        }
-      }
-    }
-
-    maxContentYPtPerPage.push(maxY);
+    maxContentYPtPerPage.push(measureSvgBottom(page.innerGroup, page.height));
 
     const pageSvg = [
       `<svg class="typst-doc" viewBox="0 0 ${page.width} ${page.height}" width="100%" style="overflow: hidden; display: block; width: 100%; height: auto; background: #ffffff;" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:h5="http://www.w3.org/1999/xhtml">`,
@@ -512,51 +520,22 @@ export class TypstEngine implements TypstEngineContract {
 
         const pageCount = Math.max(1, doc.numOfPages || 1);
         const rawSvg = compiler.svg(doc);
-        const { svgs, pageHeightsPt, maxContentYPtPerPage } = splitAndMeasureTypstSvg(
-          rawSvg,
-          pageCount,
-        );
+        const metrics = splitAndMeasureTypstSvg(rawSvg, pageCount);
 
         const pdfBuffer =
           opts?.includePdf === false ? undefined : new Uint8Array(compiler.pdf(doc));
 
-        const p1Height = pageHeightsPt[0] ?? 841.89;
-        const usableP1 = Math.max(120, p1Height - 2 * marginYPt);
-
-        let fillRatio = 0;
-        let overflowPt = 0;
-
-        if (pageCount === 1) {
-          const svgMaxY = maxContentYPtPerPage[0] ?? 0;
-          const bestMaxY =
-            flowEndPos && flowEndPos.page === 1
-              ? Math.max(svgMaxY, flowEndPos.yPt)
-              : svgMaxY;
-          const usedPt = Math.max(0, bestMaxY - marginYPt);
-          fillRatio = Math.round(Math.min(0.995, Math.max(0.02, usedPt / usableP1)) * 1000) / 1000;
-          overflowPt = 0;
-        } else {
-          let extraPt = 0;
-          for (let p = 1; p < pageCount; p++) {
-            const svgMaxY = maxContentYPtPerPage[p] ?? marginYPt + 24;
-            const flowY =
-              flowEndPos && flowEndPos.page === p + 1 ? flowEndPos.yPt : 0;
-            const maxY = Math.max(svgMaxY, flowY);
-            extraPt += Math.max(12, maxY - marginYPt);
-          }
-          overflowPt = Math.round(extraPt * 10) / 10;
-          fillRatio = Math.round((1 + overflowPt / usableP1) * 1000) / 1000;
-        }
+        const { fillRatio, overflowPt } = measurePageLayout(pageCount, metrics, marginYPt, flowEndPos);
 
         return {
           ok: true,
           pageCount,
           fillRatio,
-          pageHeightsPt,
+          pageHeightsPt: metrics.pageHeightsPt,
           overflowPt,
           compiledAt,
           diagnosticsCount: diagnostics.length,
-          svgs,
+          svgs: metrics.svgs,
           pdfBytes: pdfBuffer,
           diagnostics,
         };
@@ -606,7 +585,7 @@ export class TypstEngine implements TypstEngineContract {
       const entryPath = path.join(tmpDir, "main.typ");
       fs.writeFileSync(entryPath, normalized, "utf8");
 
-      let bin = FALLBACK_TYPST_BINARIES.find((b) => b.startsWith("/") && fs.existsSync(b)) ?? "typst";
+      const bin = process.env.TYPST_BIN || (fs.existsSync(LOCAL_TYPST_BIN) ? LOCAL_TYPST_BIN : "typst");
       const svgPattern = path.join(tmpDir, "page-{p}.svg");
       const pdfPath = path.join(tmpDir, "out.pdf");
 
@@ -620,14 +599,13 @@ export class TypstEngine implements TypstEngineContract {
         .readdirSync(tmpDir)
         .filter((f) => /^page-\d+\.svg$/.test(f))
         .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-      const svgs = svgFiles.map((f) =>
-        sanitizeSvgStyle(fs.readFileSync(path.join(tmpDir, f), "utf8")),
-      );
-      const pageCount = Math.max(1, svgs.length);
-      const pageHeightsPt = svgs.map(() => 841.89);
-      const usable = Math.max(120, 841.89 - 2 * marginYPt);
-      const overflowPt = pageCount > 1 ? Math.round((pageCount - 1) * 120) : 0;
-      const fillRatio = pageCount > 1 ? Math.round((1 + overflowPt / usable) * 100) / 100 : 0.85;
+      if (svgFiles.length === 0) throw new Error("Typst CLI 未生成页面预览。");
+      const pages = svgFiles.map((f) => splitAndMeasureTypstSvg(fs.readFileSync(path.join(tmpDir, f), "utf8"), 1));
+      const svgs = pages.flatMap((page) => page.svgs);
+      const pageCount = svgFiles.length;
+      const pageHeightsPt = pages.flatMap((page) => page.pageHeightsPt);
+      const maxContentYPtPerPage = pages.flatMap((page) => page.maxContentYPtPerPage);
+      const { fillRatio, overflowPt } = measurePageLayout(pageCount, { pageHeightsPt, maxContentYPtPerPage }, marginYPt);
       const pdfBytes =
         opts?.includePdf !== false && fs.existsSync(pdfPath)
           ? new Uint8Array(fs.readFileSync(pdfPath))

@@ -1,12 +1,12 @@
 ---
 name: reversume-typst-author
-description: "Author and tune strictly 1-page Typst resumes using dsh-reversume's CSS-like style.typ macros (#cventry, #tech, #res, #note, #ghrepo, #iconlink, #redact, #fa), @reversume-config visual parameters, 5 Typst anti-mistake rules, and 85%-96% fill layout telemetry."
+description: "Author and tune strictly 1-page Typst resumes using dsh-reversume's CSS-like style.typ macros (#cventry, #tech, #res, #note, #ghrepo, #iconlink, #redact, #fa), @reversume-config visual parameters, 5 Typst anti-mistake rules, and 85%-95% fill layout telemetry."
 whenToUse: "Use before calling reversume_write_typst or editing any .typ resume version so macros, @reversume-config anchors, Typst escaping rules, and 1-page fill tuning work cleanly on the first compile."
 ---
 
 # Reversume Typst Author · 一页简历排版与 `style.typ` 速查手册
 
-编写或修改 `.reversume/versions/<id>.typ` 前必须严格遵守本手册。所有简历均通过 `reversume_write_typst` **编译器硬门禁**校验——语法错误会被直接拦截并拒绝覆盖有效文件，因此请一次写对 Typst 语法并将版面填充率控制在 **1 页 85%～96%** 的黄金区间。
+编写或修改 `.reversume/versions/<id>.typ` 时使用 `reversume_write_typst`。工具会在语法报错或超页时保留已有文件。单页版面的目标填充率为 **85%～95%**。
 
 ---
 
@@ -141,9 +141,9 @@ Typst **不是** Markdown，也**不是** LaTeX。调用 `reversume_write_typst`
 
 ---
 
-## 四、单页黄金填充率（85%～96%）调优剧本
+## 四、单页填充率（85%～95%）调优
 
-每次调用 `reversume_write_typst` 后，工具会返回真实编译遥测：`pageCount`（总页数）、`fillRatio`（第 1 页内容高度占版心比例）与 `overflowPt`（溢出点数）。请按以下剧本闭环收敛：
+语法检查通过后，`reversume_write_typst` 会返回 `pageCount`（总页数）、`fillRatio`（版心填充率）和 `overflowPt`（溢出点数）。使用 `dryRun: true` 可以先查看这些指标再保存。
 
 ### 情况 A：`pageCount > 1`（`[溢出] OVERFLOWED TO 2 PAGES` — 绝对红线！）
 校招简历正文拖出几行尾巴到第 2 页是大忌，必须立刻压回 `pageCount === 1`：
@@ -151,6 +151,6 @@ Typst **不是** Markdown，也**不是** LaTeX。调用 `reversume_write_typst`
 2. **消灭「孤行尾巴」**：检查每条 `- *标题*：...` 是否刚好最后多出 2～4 个字折到第三行，精简冗余副词即可白赚一整行高度。
 3. **温和收紧 `@reversume-config`**：依次微调 `margin-y: 0.8cm`、`leading: 0.78em`、`list-spacing: 0.82em`、`section-gap: 0.15em`，必要时将 `font-size` 微调至 `9.5pt`（切勿低于 `9pt`）。
 
-### 情况 B：`pageCount === 1` 但 `fillRatio < 0.75`（`[偏空] TOO SPARSE` — 下半页空荡荡）
+### 情况 B：单页且 `fillRatio < 0.85`（`[偏空] TOO SPARSE`）
 1. **优先补充高价值细节而非硬拉大字号**：回到 `xp-lib.jsonl` 挑选次优相关项目、补充主修核心课程（对口 JD 的硬课）、细化项目的技术实现细节与量化验证过程，或切回 `reversume-grill` 再追问一段课程大作业/竞赛细节。
-2. **适度舒展版式**：将 `@reversume-config` 调至 `font-size: 10.2pt`、`leading: 0.92em`、`list-spacing: 1.02em`、`margin-y: 1.1cm`，让版面呼吸均匀、稳稳落在 **85%～96%**。
+2. **适度舒展版式**：将 `@reversume-config` 调至 `font-size: 10.2pt`、`leading: 0.92em`、`list-spacing: 1.02em`、`margin-y: 1.1cm`，再检查填充率是否落在 **85%～95%**。

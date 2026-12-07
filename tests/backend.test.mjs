@@ -119,6 +119,37 @@ test("TypstEngine compiles starter-cn.typ, enforces anti-Markdown/email hard che
   }
 });
 
+test("Typst CLI fallback measures one-page content and overflow from the SVGs", async (t) => {
+  try {
+    execFileSync(TYPST_BIN, ["--version"], { stdio: "ignore" });
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    t.skip("Typst CLI is unavailable");
+    return;
+  }
+
+  const { typstEngine } = createReversumeServices(PACKAGE_ROOT);
+  typstEngine.getCompiler = () => { throw new Error("Force CLI fallback"); };
+  const compile = (code) => typstEngine.compile(code, { includePdf: false });
+
+  const sparse = await compile("#set page(height: 300pt, margin: 1cm)\nShort resume");
+  assert.equal(sparse.ok, true, JSON.stringify(sparse.diagnostics));
+  assert.equal(sparse.pageCount, 1);
+  assert.equal(sparse.pageHeightsPt[0], 300);
+  assert.ok(sparse.fillRatio < 0.2);
+
+  const fuller = await compile("#set page(height: 300pt, margin: 1cm)\nShort resume\n#v(100pt)\nMore content");
+  assert.equal(fuller.ok, true, JSON.stringify(fuller.diagnostics));
+  assert.equal(fuller.pageCount, 1);
+  assert.ok(fuller.fillRatio > sparse.fillRatio + 0.3);
+
+  const over = await compile("First page\n#pagebreak()\nSecond page");
+  assert.equal(over.ok, true, JSON.stringify(over.diagnostics));
+  assert.equal(over.pageCount, 2);
+  assert.equal(over.svgs.length, 2);
+  assert.ok(over.overflowPt > 0);
+});
+
 test("DocumentImporter extracts dynamically compiled PDF fixture into two-tier XP Lib (merge & snapshot modes) and compiles snapshot", async () => {
   const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), "reversume-import-test-"));
   try {

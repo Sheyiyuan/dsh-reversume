@@ -312,12 +312,14 @@ export const TypstDiagnosticSchema = z.object({
 
 export type TypstDiagnostic = z.infer<typeof TypstDiagnosticSchema>;
 
+const CompileNumberSchema = z.number().finite().refine((value) => !Object.is(value, -0));
+
 export const CompileTelemetrySchema = z.object({
   ok: z.boolean(),
-  pageCount: z.number().int().nonnegative(),
-  fillRatio: z.number().nonnegative(),
-  pageHeightsPt: z.array(z.number()),
-  overflowPt: z.number().nonnegative(),
+  pageCount: z.number().int().nonnegative().and(CompileNumberSchema),
+  fillRatio: z.number().nonnegative().and(CompileNumberSchema),
+  pageHeightsPt: z.array(CompileNumberSchema),
+  overflowPt: z.number().nonnegative().and(CompileNumberSchema),
   compiledAt: z.string(),
   diagnosticsCount: z.number().int().nonnegative().optional(),
 });
@@ -429,6 +431,9 @@ export interface LayoutVerdict {
   protectedPoolWarning?: string;
 }
 
+const MIN_TARGET_FILL_RATIO = 0.85;
+const MAX_TARGET_FILL_RATIO = 0.95;
+
 export function evaluateLayoutVerdict(
   telemetry: Pick<CompileTelemetry, "ok" | "pageCount" | "fillRatio" | "overflowPt">,
   opts?: { jdPool?: JDPool; versionTag?: string; totalVersions?: number },
@@ -438,17 +443,17 @@ export function evaluateLayoutVerdict(
     opts?.versionTag === "v0.1" ||
     /^v0\.1(\b|$)/i.test(opts?.versionTag ?? "") ||
     (typeof opts?.totalVersions === "number" && opts.totalVersions < 2);
-  const protectedPoolWarning =
+  const poolWarning =
     opts?.jdPool === "protected" && isEarlyVersion
-      ? "保护池预警：当前目标属于「保护池」高优岗位，但简历仍处于 v0.1 初稿阶段。强烈建议先在「练兵池」中小公司投递并通过面试复盘迭代至 v0.3 后再投递心仪大厂！"
-      : undefined;
+      ? { protectedPoolWarning: "保护池预警：当前目标属于「保护池」高优岗位，但简历仍处于 v0.1 初稿阶段。强烈建议先在「练兵池」中小公司投递并通过面试复盘迭代至 v0.3 后再投递心仪大厂！" }
+      : {};
 
   if (!telemetry.ok) {
     return {
       kind: "error",
       badgeText: "编译错误",
       summaryZh: "[错误] Typst 编译失败，请根据行号与中文修复提示修正语法后重试。",
-      protectedPoolWarning,
+      ...poolWarning,
     };
   }
   if (telemetry.pageCount > 1) {
@@ -457,29 +462,29 @@ export function evaluateLayoutVerdict(
       kind: "overflow",
       badgeText: `溢出 ${telemetry.pageCount} 页 (+${over}pt)`,
       summaryZh: `[溢出] OVERFLOWED TO ${telemetry.pageCount} PAGES (+${over}pt)：违反一页铁律！请删减次要要点，或微调 @reversume-config 字号/行距/页边距收拢回 1 页。`,
-      protectedPoolWarning,
+      ...poolWarning,
     };
   }
-  if (telemetry.fillRatio < 0.65) {
+  if (telemetry.fillRatio < MIN_TARGET_FILL_RATIO) {
     return {
       kind: "sparse",
-      badgeText: `1 页 · 偏空 ${pct}%`,
-      summaryZh: `[偏空] TOO SPARSE (${pct}% < 65%)：页面下方留白过多，建议补充 STAR 细节量化要点或切换「舒展」排版预设。`,
-      protectedPoolWarning,
+      badgeText: `1 页 · 偏松 ${pct}%`,
+      summaryZh: `[偏松] TOO SPARSE (${pct}%)：单页饱满度低于 85%–95% 建议区间，可补充 STAR 细节或调整行距。`,
+      ...poolWarning,
     };
   }
-  if (telemetry.fillRatio > 0.98) {
+  if (telemetry.fillRatio > MAX_TARGET_FILL_RATIO) {
     return {
       kind: "dense",
       badgeText: `1 页 · 极满 ${pct}%`,
-      summaryZh: `[临界] NEAR OVERFLOW (${pct}%)：接近换页临界线，注意导出复核底部留白。`,
-      protectedPoolWarning,
+      summaryZh: `[偏满] NEAR OVERFLOW (${pct}%)：单页饱满度高于 85%–95% 建议区间，可精简文字或调整间距。`,
+      ...poolWarning,
     };
   }
   return {
     kind: "ideal",
     badgeText: `1 页 · 填充 ${pct}%`,
     summaryZh: `[理想] IDEAL 1-PAGE FIT (${pct}%)：单页版面饱满度处于黄金区间。`,
-    protectedPoolWarning,
+    ...poolWarning,
   };
 }
