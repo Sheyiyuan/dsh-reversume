@@ -440,7 +440,7 @@ export function StudioApp({
     () => ({
       profile: workspace?.profile,
       activeJd: activeJd ?? null,
-      activeVersion: doc?.meta ?? versions[0] ?? null,
+      activeVersion: versions.find((version) => version.id === activeVersionId) ?? null,
       compileTelemetry: report ?? doc?.meta.lastCompile ?? null,
       xpCount: workspace?.experiences.length ?? 0,
       bulletCount: workspace?.bullets.length ?? 0,
@@ -450,7 +450,7 @@ export function StudioApp({
       workspace?.experiences.length,
       workspace?.bullets.length,
       activeJd,
-      doc?.meta,
+      activeVersionId,
       versions,
       report,
     ],
@@ -569,7 +569,7 @@ export function StudioApp({
         const advisorDraft = buildPostOnboardingAdvisorDraft({
           profile: next.profile,
           activeJd: createdJd ?? null,
-          activeVersion: next.versions[0] ?? null,
+          activeVersion: next.versions.find((version) => version.id === targetVerId) ?? null,
           xpCount: next.experiences.length,
           bulletCount: next.bullets.length,
         });

@@ -573,6 +573,13 @@ function formatActiveJdSnapshot(
   return `「${companyPrefix}${jd.title.trim()}」[${poolText}]`;
 }
 
+function buildJdEvidenceRequest(version: DraftTemplateContext["activeVersion"]): string {
+  const coverage = version
+    ? `读取当前已保存的简历版本 ${version.name}（versionId: ${version.id}）的 .typ 源码核对覆盖情况`
+    : "当前没有指定简历版本，覆盖情况标为无法确认";
+  return `逐项列出 JD 原句与业务目标、对应的已核实经历要点 ID 与事实（或缺口）、简历覆盖情况及下一步；${coverage}。缺口给出可验收的行动或需要补齐的证据。`;
+}
+
 /**
  * 完成引导建档（填写基本信息 + 首份目标 JD）后，自动为「评估专家」生成的首轮路线规划草稿。
  */
@@ -587,7 +594,7 @@ export function buildPostOnboardingAdvisorDraft(ctx: DraftTemplateContext): stri
     : "我目前希望先试试水、积累第一段实战经历（已将该 JD 放入「练兵池」，希望快速跑通简历初稿与实战面试闭环）";
 
   const jdLine = jd
-    ? `${jd.company?.trim() ? `${jd.company.trim()} - ` : ""}${jd.title.trim()}（${jd.pool === "protected" ? "保护池" : "练兵池"}）`
+    ? `${jd.company?.trim() ? `${jd.company.trim()} - ` : ""}${jd.title.trim()}（${jd.pool === "protected" ? "保护池" : "练兵池"}，jdId: ${jd.id}）`
     : "刚录入的首份目标岗位 JD";
 
   return [
@@ -595,7 +602,7 @@ export function buildPostOnboardingAdvisorDraft(ctx: DraftTemplateContext): stri
     `求职阶段诉求：${intentSummary}；首份目标岗位为【${jdLine}】。`,
     "",
     "请先读取我工作区里的个人档案、经历库与这份目标 JD，帮我完成首次求职评估与路线规划：",
-    "1. 拆解这份 JD 最核心的 4~6 项能力要求与隐含筛选标准，评估我当前阶段的准备度与主要缺口；",
+    `1. 拆解这份 JD 最核心的 4~6 项能力要求与隐含筛选标准。${buildJdEvidenceRequest(ctx.activeVersion)}`,
     "2. 结合我的年级与可投入时长，制定一份可落地的 2~4 周行动路线图（明确「练兵池灰度试错 -> 面试复盘升版 -> 解锁保护池」的节奏）；",
     "3. 告诉我下一步最该先梳理哪类课程/校园/项目素材，方便我随后切到「拷问专家」逐条深挖 STAR 要点。",
   ].join("\n");
@@ -674,9 +681,9 @@ export const ROLE_QUICK_PROMPT_TEMPLATES: Record<
       summary: "对照当前目标 JD 拆解核心能力缺口，规划 2~4 周求职行动路线",
       buildDraft: (ctx) =>
         [
-          `请读取我的个人档案（${formatCandidateSnapshot(ctx.profile)}）、经历库（当前 ${ctx.xpCount ?? 0} 段经历 / ${ctx.bulletCount ?? 0} 条要点）以及目标岗位 ${formatActiveJdSnapshot(ctx.activeJd)}。`,
+          `请读取我的个人档案（${formatCandidateSnapshot(ctx.profile)}）、经历库（当前 ${ctx.xpCount ?? 0} 段经历 / ${ctx.bulletCount ?? 0} 条要点）以及目标岗位 ${formatActiveJdSnapshot(ctx.activeJd)}${ctx.activeJd ? `（jdId: ${ctx.activeJd.id}）` : ""}。`,
           "请帮我做一次完整的岗位差距与路线评估：",
-          "1. 提炼该岗位最重要的 4~6 项硬核能力要求，并逐项对照我现有经历库标出「已有强证据 / 有雏形待深挖 / 完全空白」；",
+          `1. 提炼最重要的 4~6 项要求，标出「已有强证据 / 有雏形待深挖 / 能力空白待补齐」。${buildJdEvidenceRequest(ctx.activeVersion)}`,
           "2. 结合我当前年级与可实习时长，给出接下来 2~4 周优先级最高的能力补齐与经历挖掘顺序。",
         ].join("\n"),
     },
@@ -742,6 +749,16 @@ export const ROLE_QUICK_PROMPT_TEMPLATES: Record<
         [
           `请读取我的个人档案与经历库，围绕目标岗位 ${formatActiveJdSnapshot(ctx.activeJd)} 为我定制组装一份严格 1 页的 Typst 简历（基于当前版本 ${ctx.activeVersion?.id ?? "v0.1-starter"} 或新建定制版本）。`,
           "要求：1) 优先挑选命中该 JD 关键词的经历与已核实 STAR 要点，果断精简无关噪音；2) 善用 #tech[...] 与 #res[...] 突出核心技术栈与量化成果；3) 必须通过 reversume_write_typst 编译硬门禁校验，确保 0 语法错误、严格 1 页且填充率落在 85%~95% 区间。",
+        ].join("\n"),
+    },
+    {
+      id: "editor-compare-bullet",
+      label: "比较单条经历的两种写法",
+      summary: "基于同一组已核实事实，分别突出具体动作和成果",
+      buildDraft: (ctx) =>
+        [
+          `请参考目标岗位 ${formatActiveJdSnapshot(ctx.activeJd)}，帮我比较这条经历的两种写法：【粘贴原句或填写要点 ID】。`,
+          "请先核对经历库，基于同一组已确认事实给两版，一版突出具体动作，一版突出成果。缺少数字时使用可自证的规模、频次或定性结果。先在对话里给出备选。",
         ].join("\n"),
     },
     {
