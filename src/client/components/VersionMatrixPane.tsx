@@ -17,6 +17,7 @@ import {
   makeId,
   pageHealth,
   protectedPoolRisk,
+  shortRevisionId,
   versionNumber,
 } from "./ui.js";
 
@@ -57,17 +58,18 @@ export function VersionMatrixPane({
   twoColumn = false,
 }: {
   onCreateVersion: () => void;
-  onDownloadPdf: (id: string) => Promise<void>;
+  onDownloadPdf: (id: string, revisionId?: string) => Promise<void>;
   twoColumn?: boolean;
 }) {
   const {
     api,
     workspace,
     patchWorkspace,
+    reload,
     toast,
     setActiveVersionId,
     activeVersionId,
-    setTab,
+    dirty,
     upsertVersionMeta,
     openCopilotWithDraft,
   } = useStudio();
@@ -82,7 +84,7 @@ export function VersionMatrixPane({
 
   const jds = workspace?.jds ?? [];
   const versions = workspace?.versions ?? [];
-  const realVersions = versions.filter((v) => !v.isSnapshot);
+  const realVersions = versions.filter((v) => !v.readOnly && !v.isSnapshot && !v.draftOnly);
   const jd = jds.find((j) => j.id === selectedJd);
   const byId = useMemo(() => new Map(versions.map((v) => [v.id, v])), [versions]);
 
@@ -131,8 +133,8 @@ export function VersionMatrixPane({
     return chain;
   };
 
-  const pairedForJd = jd ? realVersions.filter((v) => v.jdId === jd.id) : [];
-  const newestForJd = [...pairedForJd].sort((a, b) => versionNumber(b.versionTag) - versionNumber(a.versionTag))[0];
+  const sortedVersions = [...realVersions].sort((a, b) => versionNumber(b.versionTag) - versionNumber(a.versionTag));
+  const newestForJd = jd ? sortedVersions.find((v) => v.jdId === jd.id) : undefined;
   const showGuard = !!jd && protectedPoolRisk(jd, newestForJd, realVersions.length);
 
   const saveJd = async (draft: JDDraft) => {
@@ -167,8 +169,9 @@ export function VersionMatrixPane({
 
   const bindJd = async (v: VersionMeta, jdId: string | undefined) => {
     try {
-      const res = await api.saveVersion({ id: v.id, meta: { jdId } });
+      const res = await api.saveVersion({ id: v.id, ...(jdId ? { meta: { jdId } } : { clearJdId: true }) });
       upsertVersionMeta(res.meta);
+      if (v.id === activeVersionId) void reload();
       toast(jdId ? "已绑定目标 JD" : "已解除 JD 绑定", "success");
     } catch (err) {
       toast(errorMessage(err), "error");
@@ -176,19 +179,28 @@ export function VersionMatrixPane({
   };
 
   const derive = async (parent: VersionMeta, meta: { name: string; versionTag: string; jdId?: string; notes?: string }) => {
+    setBusy(`derive:${parent.id}`);
     try {
       const id = makeId("ver");
-      const res = await api.saveVersion({ id, cloneFromId: parent.id, meta: { ...meta, parentId: parent.id } });
+      const res = await api.saveVersion({
+        id,
+        cloneFromId: parent.id,
+        cloneFromRevisionId: parent.revisionId,
+        meta: { ...meta, parentId: parent.id },
+      });
       upsertVersionMeta(res.meta);
       setDeriveFrom(null);
       setActiveVersionId(res.meta.id);
       toast(`已派生 ${res.meta.versionTag}「${res.meta.name}」`, "success");
     } catch (err) {
       toast(`派生失败：${errorMessage(err)}`, "error");
+    } finally {
+      setBusy(undefined);
     }
   };
 
   const removeVersion = async (v: VersionMeta) => {
+    if ((v.readOnly && !v.isSnapshot) || (v.id === activeVersionId && dirty)) return;
     try {
       const res = await api.deleteVersion(v.id);
       patchWorkspace((prev) => ({ ...prev, versions: res.versions }));
@@ -199,13 +211,14 @@ export function VersionMatrixPane({
   };
 
   const exportVersion = async (v: VersionMeta, kind: "pdf" | "bundle") => {
+    if (!v.revisionId || v.draftOnly) return;
     setBusy(`${kind}:${v.id}`);
     try {
       const base = `${v.name}-${v.versionTag}`.replace(/[\\/:*?"<>|\s]+/g, "_");
       if (kind === "pdf") {
-        await onDownloadPdf(v.id);
+        await onDownloadPdf(v.id, v.revisionId);
       } else {
-        await downloadFile(api.bundleUrl(v.id), `${base}-typst.zip`);
+        await downloadFile(api.bundleUrl(v.id, v.revisionId), `${base}-typst.zip`);
         toast(".typ 工程包已导出", "success");
       }
     } catch (err) {
@@ -228,18 +241,15 @@ export function VersionMatrixPane({
   const markAppliedNow = async (opts: { targetJd?: JDRecord; version?: VersionMeta; busyKey: string }) => {
     const clickIso = new Date().toISOString();
     const { targetJd, version, busyKey } = opts;
-    const ver =
-      version ??
-      (targetJd
-        ? [...realVersions.filter((v) => v.jdId === targetJd.id)].sort(
-            (a, b) => versionNumber(b.versionTag) - versionNumber(a.versionTag),
-          )[0]
-        : undefined) ??
-      realVersions.find((v) => v.id === activeVersionId) ??
-      realVersions[0];
+    const ver = version ?? sortedVersions.find((v) => v.jdId === targetJd?.id);
 
-    const company = targetJd?.company?.trim() || targetJd?.title?.trim() || ver?.name || "未命名公司";
-    const roleTitle = targetJd?.title?.trim() || ver?.name || "目标岗位";
+    if (!ver?.revisionId || ver.readOnly || ver.isSnapshot || ver.draftOnly) {
+      toast("请先为该岗位关联一份已保存的简历版本", "warn");
+      return;
+    }
+
+    const company = targetJd?.company?.trim() || targetJd?.title?.trim() || ver.name || "未命名公司";
+    const roleTitle = targetJd?.title?.trim() || ver.name || "目标岗位";
     const pool = targetJd?.pool ?? "practice";
     const isProtectedEarly = !!targetJd && protectedPoolRisk(targetJd, ver, realVersions.length);
 
@@ -251,8 +261,9 @@ export function VersionMatrixPane({
           company,
           roleTitle,
           pool,
-          versionId: ver?.id,
-          versionTag: ver?.versionTag,
+          versionId: ver.id,
+          versionTag: ver.versionTag,
+          revisionId: ver.revisionId,
           status: "applied",
           appliedAt: clickIso,
         },
@@ -299,7 +310,7 @@ export function VersionMatrixPane({
           <Icon name="plus" size={12} /> 新增 JD
         </button>
         <button type="button" className="rvs-btn rvs-btn-sm rvs-btn-primary" onClick={onCreateVersion}>
-          <Icon name="plus" size={12} /> 新建版本
+          <Icon name="plus" size={12} /> 新建空白简历
         </button>
       </div>
 
@@ -343,6 +354,7 @@ export function VersionMatrixPane({
             )}
 
             {filteredJds.map((j) => {
+              const paired = sortedVersions.find((v) => v.jdId === j.id);
               const hits = keywordHits(j, corpus);
               const count = versions.filter((v) => v.jdId === j.id).length;
               const latestApp = applications.find((a) => a.jdId === j.id && a.status !== "planned");
@@ -368,16 +380,16 @@ export function VersionMatrixPane({
                     <button
                       type="button"
                       className={cx("rvs-btn rvs-btn-sm", latestApp ? "rvs-btn-active" : "rvs-btn-ghost")}
-                      disabled={busy === `apply-jd:${j.id}`}
+                      disabled={!paired?.revisionId || busy === `apply-jd:${j.id}`}
                       title={
-                        latestApp?.appliedAt
-                          ? `最近投递：${formatAppTimestamp(latestApp.appliedAt)}（点击再记一次投递）`
-                          : "一键记录「已投递」并精确记录当前点击时间，同步至投递看板"
+                        paired?.revisionId
+                          ? `记录「${paired.name}」${paired.versionTag} · ${shortRevisionId(paired.revisionId)} 的投递${latestApp?.appliedAt ? `（上次：${formatAppTimestamp(latestApp.appliedAt)}）` : ""}`
+                          : "请先为该岗位关联一份已保存的简历版本"
                       }
                       data-jd-mark-applied={j.id}
                       onClick={(e) => {
                         e.stopPropagation();
-                        void markAppliedNow({ targetJd: j, busyKey: `apply-jd:${j.id}` });
+                        void markAppliedNow({ targetJd: j, version: paired, busyKey: `apply-jd:${j.id}` });
                       }}
                     >
                       <Icon name={latestApp ? "checkCircle" : "send"} size={11} />
@@ -486,6 +498,8 @@ export function VersionMatrixPane({
               const health = pageHealth(v.lastCompile);
               const chain = lineage(v);
               const active = v.id === activeVersionId;
+              const hasCurrentDraft = active && dirty;
+              const readOnly = Boolean(v.readOnly || v.isSnapshot);
               return (
                 <div
                   key={v.id}
@@ -499,7 +513,11 @@ export function VersionMatrixPane({
                       {v.name}
                     </b>
                     {v.isSnapshot && <span className="rvs-badge">快照</span>}
+                    {readOnly && !v.isSnapshot && <span className="rvs-badge">只读</span>}
+                    {v.draftOnly && <span className="rvs-badge">草稿</span>}
+                    {!v.draftOnly && v.revisionId && <span className="rvs-muted rvs-mono" title={v.revisionId}>{shortRevisionId(v.revisionId)}</span>}
                     {active && <span className="rvs-badge rvs-badge-brand">右侧预览中</span>}
+                    {hasCurrentDraft && <span className="rvs-badge rvs-badge-warn">有草稿</span>}
                     <div className="rvs-spacer" />
                     {v.lastCompile && (
                       <span className={cx("rvs-health", `rvs-health-${health.tone}`)} style={{ height: 20, fontSize: 10.5 }} title={health.detail}>
@@ -525,6 +543,7 @@ export function VersionMatrixPane({
                       style={{ width: "auto", maxWidth: 210, height: 24, fontSize: 11 }}
                       value={v.jdId ?? ""}
                       aria-label="绑定目标 JD"
+                      disabled={readOnly}
                       onChange={(e) => void bindJd(v, e.currentTarget.value || undefined)}
                     >
                       <option value="">未绑定 JD（通用基线版）</option>
@@ -557,21 +576,18 @@ export function VersionMatrixPane({
                     <button
                       type="button"
                       className="rvs-btn rvs-btn-sm"
-                      onClick={() => {
-                        setActiveVersionId(v.id);
-                        setTab("editor");
-                      }}
+                      onClick={() => setActiveVersionId(v.id, "editor")}
                     >
-                      <Icon name="edit" size={12} /> 打开编辑
+                      <Icon name={readOnly ? "eye" : "edit"} size={12} /> {readOnly ? "查看源码" : "打开编辑"}
                     </button>
-                    <button type="button" className="rvs-btn rvs-btn-sm" onClick={() => setDeriveFrom(v)}>
+                    <button type="button" className="rvs-btn rvs-btn-sm" disabled={v.draftOnly} onClick={() => setDeriveFrom(v)}>
                       <Icon name="branch" size={12} /> 派生新版本
                     </button>
                     <button
                       type="button"
                       className="rvs-btn rvs-btn-sm"
-                      disabled={busy === `apply-ver:${v.id}`}
-                      title="一键记录使用该版本「已投递」，自动打上当前时间戳并同步至投递看板"
+                      disabled={readOnly || v.draftOnly || !v.revisionId || busy === `apply-ver:${v.id}`}
+                      title="记录使用此已保存修订的投递"
                       data-ver-mark-applied={v.id}
                       onClick={() => void markAppliedNow({ targetJd: vj ?? jd, version: v, busyKey: `apply-ver:${v.id}` })}
                     >
@@ -588,22 +604,24 @@ export function VersionMatrixPane({
                     <button
                       type="button"
                       className="rvs-btn rvs-btn-sm rvs-btn-ghost"
-                      disabled={busy === `pdf:${v.id}`}
+                      disabled={v.draftOnly || !v.revisionId || busy === `pdf:${v.id}`}
+                      title="导出此已保存修订的 PDF"
                       onClick={() => void exportVersion(v, "pdf")}
                     >
                       <Icon name={busy === `pdf:${v.id}` ? "refresh" : "pdf"} size={12} className={busy === `pdf:${v.id}` ? "rvs-spin" : undefined} />
-                      PDF
+                      {hasCurrentDraft ? "已保存 PDF" : "PDF"}
                     </button>
                     <button
                       type="button"
                       className="rvs-btn rvs-btn-sm rvs-btn-ghost"
-                      disabled={busy === `bundle:${v.id}`}
+                      disabled={v.draftOnly || !v.revisionId || busy === `bundle:${v.id}`}
+                      title="导出此已保存修订的源码包"
                       onClick={() => void exportVersion(v, "bundle")}
                     >
                       <Icon name={busy === `bundle:${v.id}` ? "refresh" : "package"} size={12} className={busy === `bundle:${v.id}` ? "rvs-spin" : undefined} />
-                      .typ
+                      {hasCurrentDraft ? "已保存 .typ" : ".typ"}
                     </button>
-                    <DeleteButton onConfirm={() => void removeVersion(v)} />
+                    {(!readOnly || v.isSnapshot) && <DeleteButton blocked={hasCurrentDraft} onConfirm={() => void removeVersion(v)} />}
                   </div>
                 </div>
               );
@@ -626,6 +644,7 @@ export function VersionMatrixPane({
           jds={jds}
           defaultJdId={deriveFrom.jdId ?? selectedJd}
           totalVersions={realVersions.length}
+          busy={busy === `derive:${deriveFrom.id}`}
           onCancel={() => setDeriveFrom(null)}
           onSubmit={(meta) => void derive(deriveFrom, meta)}
         />
@@ -634,16 +653,17 @@ export function VersionMatrixPane({
   );
 }
 
-function DeleteButton({ onConfirm }: { onConfirm: () => void }) {
+function DeleteButton({ blocked, onConfirm }: { blocked: boolean; onConfirm: () => void }) {
   const [armed, setArmed] = useState(false);
   return (
     <button
       type="button"
       className={cx("rvs-btn rvs-btn-sm rvs-btn-ghost rvs-btn-danger")}
+      disabled={blocked}
       style={armed ? { background: "var(--rvs-err-soft)" } : undefined}
       onClick={() => (armed ? onConfirm() : setArmed(true))}
       onMouseLeave={() => setArmed(false)}
-      title="删除版本"
+      title={blocked ? "请先处理当前草稿再删除版本" : "删除版本"}
     >
       <Icon name="trash" size={12} /> {armed ? "确认删除" : ""}
     </button>
@@ -783,6 +803,7 @@ function DeriveModal({
   jds,
   defaultJdId,
   totalVersions,
+  busy,
   onSubmit,
   onCancel,
 }: {
@@ -790,11 +811,12 @@ function DeriveModal({
   jds: JDRecord[];
   defaultJdId?: string;
   totalVersions: number;
+  busy: boolean;
   onSubmit: (meta: { name: string; versionTag: string; jdId?: string; notes?: string }) => void;
   onCancel: () => void;
 }) {
   const [name, setName] = useState(parent.name);
-  const [tag, setTag] = useState(bumpVersionTag(parent.versionTag));
+  const [tag, setTag] = useState(parent.readOnly || parent.isSnapshot ? "v0.1" : bumpVersionTag(parent.versionTag));
   const [jdId, setJdId] = useState<string | undefined>(defaultJdId);
   const [notes, setNotes] = useState("");
   const target = jds.find((j) => j.id === jdId);
@@ -806,17 +828,17 @@ function DeriveModal({
           <Icon name="branch" /> 基于 {parent.versionTag} 派生新版本
         </span>
       }
-      subtitle={`复制「${parent.name}」的 .typ 源码与版式配置，并记录版本演进血缘`}
-      onClose={onCancel}
+      subtitle={`复制「${parent.name}」${parent.revisionId ? ` · ${shortRevisionId(parent.revisionId)}` : ""}的已保存源码，并保留来源`}
+      onClose={() => { if (!busy) onCancel(); }}
       footer={
         <>
-          <button type="button" className="rvs-btn" onClick={onCancel}>
+          <button type="button" className="rvs-btn" disabled={busy} onClick={onCancel}>
             取消
           </button>
           <button
             type="button"
             className="rvs-btn rvs-btn-primary"
-            disabled={!name.trim() || !tag.trim()}
+            disabled={busy || !name.trim() || !tag.trim()}
             onClick={() => onSubmit({ name: name.trim(), versionTag: tag.trim(), jdId, notes: notes.trim() || undefined })}
           >
             <Icon name="branch" size={12} /> 派生并打开

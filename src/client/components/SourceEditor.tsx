@@ -12,11 +12,12 @@ export interface SourceEditorProps {
   code: string;
   onChange: (next: string) => void;
   diagnostics: TypstDiagnostic[];
+  readOnly?: boolean;
 }
 
 /** Monospace `.typ` editor with line gutter, error-line markers, and clickable Chinese fix diagnostics. */
 export const SourceEditor = forwardRef<SourceEditorHandle, SourceEditorProps>(function SourceEditor(
-  { code, onChange, diagnostics },
+  { code, onChange, diagnostics, readOnly },
   ref,
 ) {
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -49,7 +50,7 @@ export const SourceEditor = forwardRef<SourceEditorHandle, SourceEditorProps>(fu
   useImperativeHandle(ref, () => ({ revealLine }));
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== "Tab" || e.nativeEvent.isComposing) return;
+    if (readOnly || e.key !== "Tab" || e.nativeEvent.isComposing) return;
     e.preventDefault();
     const ta = e.currentTarget;
     const { selectionStart: s, selectionEnd: en, value } = ta;
@@ -85,6 +86,7 @@ export const SourceEditor = forwardRef<SourceEditorHandle, SourceEditorProps>(fu
           ref={taRef}
           className="rvs-code"
           value={code}
+          readOnly={readOnly}
           spellCheck={false}
           autoCapitalize="off"
           autoCorrect="off"

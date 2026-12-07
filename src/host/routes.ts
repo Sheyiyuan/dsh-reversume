@@ -20,6 +20,8 @@ import {
   REVERSUME_API_BASE,
   type AdvanceApplicationRequest,
   type CheckedPdfExportResponse,
+  type DraftRequest,
+  type DraftResponse,
   type DeleteApplicationRequest,
   type DeleteJDRequest,
   type DeleteVersionRequest,
@@ -32,9 +34,10 @@ import {
   type SaveVersionRequest,
   type UpdateProfileRequest,
   type UpsertXpLibRequest,
+  type VersionRevisionsResponse,
 } from "../shared/api-types.js";
-import { checkExportedPdfText } from "./pdf-text-check.js";
-import type { WorkspaceStore } from "./store.js";
+import { ReadOnlyVersionError, VersionConflictError } from "./store.js";
+import { compileSubmissionRevision, renderRevisionPdf, startsSubmission, SubmissionRevisionError } from "./version-output.js";
 
 export interface WebRouteLike {
   kind: "exact" | "prefix";
@@ -159,11 +162,33 @@ export function registerReversumeRoutes(
         try {
           await handler(req, res);
         } catch (err) {
-          sendError(res, 400, err);
+          const status = err instanceof VersionConflictError || err instanceof ReadOnlyVersionError
+            ? 409
+            : err instanceof SubmissionRevisionError
+              ? 422
+              : 400;
+          sendError(res, status, err);
         }
       },
     });
     disposers.push(dispose);
+  };
+
+  const resolveVersionRequest = (q: URLSearchParams, res: ServerResponse) => {
+    const id = q.get("id")?.trim();
+    const revisionId = q.get("revisionId")?.trim();
+    if (!id || revisionId === "") {
+      sendError(res, 400, "请提供版本 ID 及有效的修订 ID。");
+      return undefined;
+    }
+    const store = services.resolveWorkspace(q.get("cwd") ?? undefined);
+    const found = store.readVersion(id, revisionId);
+    if (!found) {
+      const target = revisionId ? `版本 "${id}" 的修订 "${revisionId}"` : `版本 "${id}"`;
+      sendError(res, 404, `找不到${target}。`);
+      return undefined;
+    }
+    return { store, found };
   };
 
   // 1. GET /dsh-reversume/api/state
@@ -421,18 +446,9 @@ export function registerReversumeRoutes(
 
   // 9. GET /dsh-reversume/api/versions/read
   mount("/versions/read", ["GET"], async (req, res) => {
-    const q = parseQuery(req);
-    const id = q.get("id") || "";
-    if (!id) {
-      sendError(res, 400, "Missing version id query parameter");
-      return;
-    }
-    const store = services.resolveWorkspace(q.get("cwd") ?? undefined);
-    const found = store.readVersion(id);
-    if (!found) {
-      sendError(res, 404, `Version "${id}" not found`);
-      return;
-    }
+    const resolved = resolveVersionRequest(parseQuery(req), res);
+    if (!resolved) return;
+    const { store, found } = resolved;
 
     const report = await services.typstEngine.compile(found.typstCode, {
       workspaceDir: store.workspaceDir,
@@ -440,11 +456,11 @@ export function registerReversumeRoutes(
     });
 
     const linkedJd = found.meta.jdId ? store.getJD(found.meta.jdId) : undefined;
-    const allVersions = store.listVersions();
+    const editableVersions = store.listVersions().filter((version) => !version.readOnly && !version.isSnapshot);
     const verdict = evaluateLayoutVerdict(report, {
       jdPool: linkedJd?.pool,
       versionTag: found.meta.versionTag,
-      totalVersions: allVersions.length,
+      totalVersions: editableVersions.length,
     });
 
     sendJson(res, 200, {
@@ -458,34 +474,97 @@ export function registerReversumeRoutes(
     });
   });
 
+  mount("/versions/revisions", ["GET"], (req, res) => {
+    const q = parseQuery(req);
+    const id = q.get("id")?.trim();
+    if (!id) {
+      sendError(res, 400, "请提供版本 ID。");
+      return;
+    }
+    const store = services.resolveWorkspace(q.get("cwd") ?? undefined);
+    const result: VersionRevisionsResponse = { ok: true, revisions: store.listVersionRevisions(id) };
+    sendJson(res, 200, result);
+  });
+
+  mount("/draft", ["GET", "POST"], async (req, res) => {
+    const q = parseQuery(req);
+    const body = req.method?.toUpperCase() === "POST" ? await readJsonBody<DraftRequest>(req) : undefined;
+    const id = body?.id?.trim() || q.get("id")?.trim();
+    if (!id) {
+      sendError(res, 400, "请提供草稿所属的版本 ID。");
+      return;
+    }
+    const store = services.resolveWorkspace(body?.cwd ?? q.get("cwd") ?? undefined);
+    let draft: DraftResponse["draft"];
+    if (!body) {
+      if (!store.readVersion(id)) {
+        sendError(res, 404, `找不到版本 "${id}"。`);
+        return;
+      }
+      draft = store.getDraft(id) ?? null;
+    } else if (body.action === "discard") {
+      store.discardDraft(id, body.expectedDraftToken);
+      draft = null;
+    } else if (body.action === "save" && body.sourceRevisionId?.trim() && typeof body.typstCode === "string") {
+      draft = store.saveDraft(id, body.sourceRevisionId, body.typstCode, body.expectedDraftToken);
+    } else {
+      sendError(res, 400, "请指定草稿操作。暂存草稿时需提供基于的修订 ID 和源码。");
+      return;
+    }
+    const result: DraftResponse = { ok: true, draft };
+    sendJson(res, 200, result);
+  });
+
   // 10. POST /dsh-reversume/api/versions/save
   mount("/versions/save", ["POST"], async (req, res) => {
     const body = await readJsonBody<SaveVersionRequest>(req);
     const q = parseQuery(req);
     const cwd = body.cwd ?? q.get("cwd") ?? undefined;
-    const store = services.resolveWorkspace(cwd) as WorkspaceStore;
-    const id = String(body.id || "draft").trim();
-
-    let typstCode = body.typstCode;
-    let parentId = body.meta?.parentId;
-
-    if (typstCode === undefined) {
-      if (body.cloneFromId) {
-        const sourceVer = store.readVersion(body.cloneFromId);
-        if (!sourceVer) {
-          sendError(res, 404, `Clone source version "${body.cloneFromId}" not found`);
-          return;
-        }
-        typstCode = sourceVer.typstCode;
-        parentId = parentId ?? sourceVer.meta.id;
-      } else {
-        const existing = store.readVersion(id);
-        typstCode = existing
-          ? existing.typstCode
-          : store.loadStarterTypst(store.readProfile());
-      }
+    const store = services.resolveWorkspace(cwd);
+    const id = body.id?.trim();
+    if (!id) {
+      sendError(res, 400, "请提供版本 ID。");
+      return;
     }
 
+    const existing = store.readVersion(id);
+    if (existing?.meta.readOnly && !body.dryRun) {
+      sendError(res, 409, "这是只读版本。可另存为新版本后继续编辑。");
+      return;
+    }
+    if (body.cloneFromRevisionId && !body.cloneFromId) {
+      sendError(res, 400, "请指定源修订所属的版本。");
+      return;
+    }
+    if (body.cloneFromId && existing && !body.dryRun) {
+      sendError(res, 409, "另存为需要一个新的版本 ID。");
+      return;
+    }
+
+    const cloneSource = body.cloneFromId
+      ? store.readVersion(body.cloneFromId, body.cloneFromRevisionId)
+      : undefined;
+    if (body.cloneFromId && !cloneSource) {
+      sendError(res, 404, "找不到要另存为的源版本或修订。");
+      return;
+    }
+    if (cloneSource?.meta.draftOnly && body.typstCode === undefined) {
+      sendError(res, 422, "此版本只有草稿，请在编辑器中使用「另存为」。");
+      return;
+    }
+    const existingMeta = existing?.meta;
+    const { name, versionTag, notes, jdId, parentId, parentRevisionId } = body.meta ?? {};
+    const effectiveParentId = cloneSource?.meta.id ?? parentId ?? existingMeta?.parentId;
+    const effectiveParentRevisionId = cloneSource?.meta.revisionId ?? parentRevisionId;
+    if (!cloneSource && parentRevisionId !== undefined && (
+      !effectiveParentId || !store.readVersion(effectiveParentId, parentRevisionId)
+    )) {
+      sendError(res, 404, "找不到新版本所基于的简历修订。");
+      return;
+    }
+
+    let typstCode = body.typstCode ?? cloneSource?.typstCode ?? existing?.typstCode
+      ?? store.loadBlankTypst();
     if (body.visualConfigPatch && Object.keys(body.visualConfigPatch).length > 0) {
       typstCode = updateVisualConfig(typstCode, body.visualConfigPatch);
     }
@@ -496,40 +575,50 @@ export function registerReversumeRoutes(
     });
     const telemetry = toTelemetry(report);
 
-    const existingMeta = store.readVersion(id)?.meta;
-    const effectiveJdId = body.meta?.jdId ?? existingMeta?.jdId;
-    const effectiveTag = body.meta?.versionTag ?? existingMeta?.versionTag ?? "v0.1";
+    const effectiveJdId = body.clearJdId ? undefined : jdId ?? existingMeta?.jdId;
+    const effectiveTag = versionTag ?? existingMeta?.versionTag ?? "v0.1";
     const linkedJd = effectiveJdId ? store.getJD(effectiveJdId) : undefined;
 
     let saved = false;
     let finalMeta = existingMeta ?? {
       id,
-      name: body.meta?.name || id,
+      name: name || id,
       versionTag: effectiveTag,
       jdId: effectiveJdId,
-      parentId,
+      parentId: effectiveParentId,
+      parentRevisionId: effectiveParentRevisionId,
       lastCompile: telemetry,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
 
-    if (!body.dryRun) {
-      if (body.strictGate && !report.ok) {
-        saved = false;
-      } else {
-        finalMeta = store.saveVersion(id, typstCode, {
-          ...body.meta,
-          ...(parentId ? { parentId } : {}),
-          lastCompile: telemetry,
-        });
-        saved = true;
+    if (!body.dryRun && (!body.strictGate || report.ok)) {
+      if (!existing && store.readVersion(id)) {
+        sendError(res, 409, "同名版本已建立，请重新选择版本 ID。");
+        return;
       }
+      finalMeta = store.saveVersion(id, typstCode, {
+        ...(name !== undefined ? { name } : {}),
+        ...(versionTag !== undefined ? { versionTag } : {}),
+        ...(notes !== undefined ? { notes } : {}),
+        ...(jdId !== undefined || body.clearJdId ? { jdId: effectiveJdId } : {}),
+        ...(cloneSource || parentId !== undefined ? { parentId: effectiveParentId } : {}),
+        ...(effectiveParentRevisionId !== undefined || (parentId !== undefined && parentId !== existingMeta?.parentId)
+          ? { parentRevisionId: effectiveParentRevisionId }
+          : {}),
+        ...(existingMeta?.draftOnly && body.typstCode !== undefined ? { draftOnly: undefined } : {}),
+        lastCompile: telemetry,
+      }, {
+        sourceRevisionId: body.sourceRevisionId ?? existingMeta?.revisionId,
+        expectedDraftToken: body.expectedDraftToken,
+      });
+      saved = true;
     }
 
     const verdict = evaluateLayoutVerdict(report, {
       jdPool: linkedJd?.pool,
       versionTag: finalMeta.versionTag,
-      totalVersions: store.listVersions().length,
+      totalVersions: store.listVersions().filter((version) => !version.readOnly && !version.isSnapshot).length,
     });
 
     sendJson(res, 200, {
@@ -562,17 +651,9 @@ export function registerReversumeRoutes(
   // 12. GET /dsh-reversume/api/versions/pdf
   mount("/versions/pdf", ["GET"], async (req, res) => {
     const q = parseQuery(req);
-    const id = q.get("id") || "";
-    if (!id) {
-      sendError(res, 400, "Missing version id query parameter");
-      return;
-    }
-    const store = services.resolveWorkspace(q.get("cwd") ?? undefined);
-    const found = store.readVersion(id);
-    if (!found) {
-      sendError(res, 404, `Version "${id}" not found`);
-      return;
-    }
+    const resolved = resolveVersionRequest(q, res);
+    if (!resolved) return;
+    const { store, found } = resolved;
 
     const redactParam = q.get("redact");
     const redactOverride =
@@ -582,59 +663,49 @@ export function registerReversumeRoutes(
           ? false
           : undefined;
 
-    const report = await services.typstEngine.compile(found.typstCode, {
-      workspaceDir: store.workspaceDir,
-      includePdf: true,
-      redactOverride,
-    });
-
-    if (!report.ok || !report.pdfBytes) {
+    const result = await renderRevisionPdf(services.typstEngine, store, found, redactOverride);
+    if ("report" in result) {
+      const { report } = result;
       sendJson(res, 422, {
         ok: false,
-        error: "Typst 编译失败，无法导出 PDF",
+        error: report.ok && report.pageCount > 1
+          ? "当前修订超过一页。请在编辑器中调整并保存新修订，再导出 PDF。"
+          : "Typst 编译失败，无法导出 PDF。",
         diagnostics: report.diagnostics,
       });
       return;
     }
 
-    const fileName = `${found.meta.name || id}${redactOverride ? "-脱敏版" : ""}.pdf`;
+    const { pdf } = result;
+    const redacted = pdf.textCheck.redacted;
+    const fileName = `${found.meta.name || found.meta.id}${redacted ? "-脱敏版" : ""}.pdf`;
     if (q.get("textCheck") === "1") {
-      const redacted = redactOverride ?? parseVisualConfig(found.typstCode).redactMode;
-      const textCheck = await checkExportedPdfText(report.pdfBytes, found.typstCode, report.svgs, redacted)
-        .catch(() => ({ text: "", warnings: ["无法自检 PDF 文本，请用 PDF 阅读器复制文字核对。"], redacted }));
       const payload: CheckedPdfExportResponse = {
         ok: true,
         fileName,
-        pdfBase64: Buffer.from(report.pdfBytes).toString("base64"),
-        textCheck,
+        ...pdf,
       };
       res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
       res.end(JSON.stringify(payload));
       return;
     }
+    const bytes = Buffer.from(pdf.pdfBase64, "base64");
     res.writeHead(200, {
       "Content-Type": "application/pdf",
-      "Content-Length": String(report.pdfBytes.byteLength),
+      "Content-Length": String(bytes.byteLength),
       "Content-Disposition": contentDispositionAttachment(fileName),
       "Cache-Control": "no-store",
     });
-    res.end(Buffer.from(report.pdfBytes));
+    res.end(bytes);
   });
 
   // 13. GET /dsh-reversume/api/versions/bundle
   mount("/versions/bundle", ["GET"], async (req, res) => {
-    const q = parseQuery(req);
-    const id = q.get("id") || "";
-    if (!id) {
-      sendError(res, 400, "Missing version id query parameter");
-      return;
-    }
-    const store = services.resolveWorkspace(q.get("cwd") ?? undefined);
-    const found = store.readVersion(id);
-    if (!found) {
-      sendError(res, 404, `Version "${id}" not found`);
-      return;
-    }
+    const resolved = resolveVersionRequest(parseQuery(req), res);
+    if (!resolved) return;
+    const { found } = resolved;
+    if (found.meta.draftOnly) throw new SubmissionRevisionError("请先保存草稿为修订。");
+    const id = found.meta.id;
 
     const zipBytes = await services.typstEngine.exportBundleZip(id, found.typstCode);
     const fileName = `${id}-typst-bundle.zip`;
@@ -649,16 +720,29 @@ export function registerReversumeRoutes(
 
   // 14. POST /dsh-reversume/api/applications/save
   mount("/applications/save", ["POST"], async (req, res) => {
-    const body = await readJsonBody<SaveApplicationRequest>(req);
+    const body = await readJsonBody<Partial<SaveApplicationRequest> & Partial<SaveApplicationRequest["application"]>>(req);
     const q = parseQuery(req);
     const cwd = body.cwd ?? q.get("cwd") ?? undefined;
     const store = services.resolveWorkspace(cwd);
-    const appInput = body.application ?? (body as any);
-    if (!appInput?.company?.trim() || !appInput?.roleTitle?.trim()) {
+    const appInput = body.application ?? body;
+    const company = appInput.company?.trim();
+    const roleTitle = appInput.roleTitle?.trim();
+    if (!company || !roleTitle) {
       sendError(res, 400, "Application company and roleTitle are required");
       return;
     }
-    const saved = store.saveApplication(appInput, {
+    const current = appInput.id ? store.getApplication(appInput.id) : undefined;
+    const binding = startsSubmission(current, appInput.status, body.markAppliedNow, appInput)
+      ? await compileSubmissionRevision(
+          services.typstEngine,
+          store,
+          appInput.versionId ?? current?.versionId,
+          appInput.revisionId ?? (appInput.versionId === undefined || appInput.versionId === current?.versionId
+            ? current?.revisionId
+            : undefined),
+        )
+      : undefined;
+    const saved = store.saveApplication({ ...appInput, company, roleTitle, ...binding }, {
       markAppliedNow: body.markAppliedNow,
     });
     sendJson(res, 200, {
@@ -678,9 +762,19 @@ export function registerReversumeRoutes(
       sendError(res, 400, "Application id is required");
       return;
     }
+    const id = body.id.trim();
+    const current = store.getApplication(id);
+    if (!current) {
+      sendError(res, 404, `Application "${id}" not found`);
+      return;
+    }
+    const binding = startsSubmission(current, body.status)
+      ? await compileSubmissionRevision(services.typstEngine, store, current.versionId, body.revisionId ?? current.revisionId)
+      : undefined;
     const updated = store.advanceApplication({
-      id: body.id.trim(),
+      id,
       status: body.status,
+      revisionId: binding?.revisionId ?? body.revisionId,
       interviewStage: body.interviewStage,
       nextInterviewAt: body.nextInterviewAt,
       note: body.note,

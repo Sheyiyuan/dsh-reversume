@@ -288,8 +288,10 @@ export const ApplicationRecordSchema = z.object({
   pool: JDPoolSchema.default("practice"),
   versionId: z.string().optional(),
   versionTag: z.string().optional(),
+  revisionId: z.string().min(1).optional(),
   channel: z.string().optional(),
   status: ApplicationStatusSchema.default("planned"),
+  submitted: z.literal(true).optional(),
   appliedAt: z.string().optional(),
   interviewStage: z.string().optional(),
   nextInterviewAt: z.string().optional(),
@@ -300,6 +302,18 @@ export const ApplicationRecordSchema = z.object({
 });
 
 export type ApplicationRecord = z.infer<typeof ApplicationRecordSchema>;
+
+function isSubmissionStatus(status: ApplicationStatus | undefined): boolean {
+  return status === "applied" || status === "viewed" || status === "interviewing" || status === "offer";
+}
+
+export function hasSubmittedApplication(
+  status?: ApplicationStatus,
+  history?: Partial<Pick<ApplicationRecord, "submitted" | "appliedAt" | "timeline">>,
+): boolean {
+  return history?.submitted === true || isSubmissionStatus(status) || !!history?.appliedAt
+    || (history?.timeline?.some((event) => isSubmissionStatus(event.status)) ?? false);
+}
 
 export const TypstDiagnosticSchema = z.object({
   severity: z.enum(["error", "warning"]),
@@ -338,14 +352,29 @@ export const VersionMetaSchema = z.object({
   versionTag: z.string().default("v0.1"),
   jdId: z.string().optional(),
   parentId: z.string().optional(),
+  parentRevisionId: z.string().min(1).optional(),
   lastCompile: CompileTelemetrySchema.optional(),
   notes: z.string().optional(),
   isSnapshot: z.boolean().optional(),
+  readOnly: z.boolean().optional(),
+  draftOnly: z.boolean().optional(),
+  revisionId: z.string().min(1).optional(),
   createdAt: z.string().default(() => new Date().toISOString()),
   updatedAt: z.string().default(() => new Date().toISOString()),
 });
 
 export type VersionMeta = z.infer<typeof VersionMetaSchema>;
+
+export const VersionDraftSchema = z.object({
+  versionId: z.string().min(1),
+  sourceRevisionId: z.string().min(1),
+  typstCode: z.string(),
+  token: z.string().min(1),
+  previousToken: z.string().min(1).optional(),
+  updatedAt: z.string(),
+});
+
+export type VersionDraft = z.infer<typeof VersionDraftSchema>;
 
 export const VisualConfigSchema = z.object({
   fontSizePt: z.number().min(7.5).max(14).default(10),

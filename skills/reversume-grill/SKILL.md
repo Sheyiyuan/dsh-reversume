@@ -91,9 +91,9 @@ whenToUse: "Use whenever the user wants to craft, tailor, diagnose, or iterate a
 当挖掘出的素材足以支撑目标岗位简历时：
 1. **先加载排版技能**：调用 `skill` 工具加载 `reversume-typst-author`，严格遵循 `style.typ` 宏规范与 5 条 Typst 防错铁律（单星号 `*加粗*`、邮箱转义 `\@`、裸 `$`/`#`/`<` 转义、`- ` 空格、保留 `@reversume-config` 锚点块）。
 2. **朴素克制 + 1 页硬门禁**：在校生与应届生简历**死死控制在 1 页以内**，白底黑字配克制深蓝点缀，砍掉与目标 JD 无关的凑数水经历（在其他岗位加分的社团经历，在硬核研发岗可能反而是扣分噪音）。
-3. **编译硬校验与版面微调**：调用 `reversume_write_typst` 编译并落盘版本（如 `v0.1`）：
+3. **编译硬校验与版面微调**。编辑已有版本前，用 `reversume_write_typst` 的 `read_draft` 读取源码，保留用户已有的修改。编译时携带 `sourceRevisionId`，有草稿时将 `draft.token` 作为 `expectedDraftToken`。通过后默认暂存为草稿，仅在用户明确要求保存修订时传 `publish: true`。
    - 若编译失败并返回诊断，根据行号与中文修复提示修正语法后再提交。
-   - 超过 1 页时工具会返回 `pageCount`、`overflowPt` 和 `fillRatio`，并拒绝写盘。按 `reversume-typst-author` 裁剪条目或微调 `@reversume-config`。单页填充率低于 85% 或高于 95% 时继续调整，目标为 **85%～95%**。
+   - 超过 1 页时工具会返回 `pageCount`、`overflowPt` 和 `fillRatio`，并保留原稿。按 `reversume-typst-author` 裁剪条目或微调 `@reversume-config`。单页填充率低于 85% 或高于 95% 时继续调整，目标为 **85%～95%**。
 4. **保护池熔断警告（Protected Pool Warning）**：
    - 若当前绑定的 JD 为 `pool: "protected"` 且版本尚处于 `v0.1`（未经练兵池实战打磨），你必须在交付时发出醒目警告：**提醒用户切勿直接拿 `v0.1` 硬闯保护池大厂（谨防挂掉锁进 3～6 个月冷却期），建议先拿该简历去「练兵池」跨平台海投 50～100 家做 A/B 测试、刷满 5 场实战面试迭代到 `v0.3` 后再出击！**
 
@@ -105,5 +105,5 @@ whenToUse: "Use whenever the user wants to craft, tailor, diagnose, or iterate a
    - 给出一套既符合行业真实逻辑、又贴合当前学生身份「好消化、不露怯」的回答框架；
    - 若用户流露出自我怀疑或紧张，适时提醒**「求职渣男漏斗思维」与「心口分离术」**（心里把小公司当免费 1v1 陪练外挂保持松弛，嘴上礼貌谦逊向面试官反问套话：*「以贵团队标准来看，我目前最需要补齐哪块深度？」*）。
 3. **填平简历挖坑句并升级版本**：
-   - 精准指出旧版本（如 `v0.1`）里哪句话给自己挖了坑或表述虚浮；
-   - 调用 `reversume_xplib_upsert` 更新经历库中的 STAR 细节，再调用 `reversume_write_typst`（传入 `parentId` 指向旧版本，版本号升为 `v0.2` / `v0.3`）编译出填坑后的新简历，让每次实战毒打都立刻变成下一场面试的真本事。
+   - 用投递记录中的 `versionId` 和 `revisionId` 调用 `reversume_write_typst` 的 `read_revision` 操作，分别传入 `id` 和 `revisionId`。核对当时确实写在简历里的句子。缺少修订或读取失败时，请用户提供实际投递的简历。
+   - 用 `reversume_xplib_upsert` 更新已核实的 STAR 细节，再用 `reversume_write_typst` 的 `parentId` 和 `parentRevisionId` 指定派生来源，编译并暂存升级版草稿。

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import mammoth from "mammoth";
 import { extractText, getDocumentProxy } from "unpdf";
 import {
@@ -893,7 +893,7 @@ export class DocumentImporter implements DocumentImporterContract {
         .basename(preview.fileName, path.extname(preview.fileName))
         .replace(/[^a-zA-Z0-9._-\u4e00-\u9fa5]/g, "-")
         .slice(0, 32);
-      const snapId = `snapshot-${baseId || Date.now().toString(36)}`;
+      const snapId = `snapshot-${baseId || "import"}-${randomUUID()}`;
       const mergedProfile: ResumeProfile = {
         ...store.readProfile(),
         ...(preview.profilePatch ?? {}),
@@ -908,6 +908,7 @@ export class DocumentImporter implements DocumentImporterContract {
         name: `导入快照 · ${preview.fileName}`,
         versionTag: "snapshot",
         isSnapshot: true,
+        readOnly: true,
         notes: `从 ${preview.fileName} 导入生成的历史快照（未覆盖当前经历库）`,
       });
     }

@@ -29,6 +29,14 @@ export function versionNumber(tag: string | undefined): number {
   return m ? Number(m[1]) + Number(m[2]) / 100 : 0;
 }
 
+export function isEarlyVersion(tag: string | undefined): boolean {
+  return versionNumber(tag) < versionNumber("v0.3");
+}
+
+export function shortRevisionId(revisionId: string): string {
+  return revisionId.replace(/^(?:rev|legacy)-/, "").slice(0, 8);
+}
+
 export function formatTime(iso: string | undefined): string {
   if (!iso) return "";
   const d = new Date(iso);
@@ -67,8 +75,7 @@ export function pageHealth(t: Pick<CompileTelemetry, "ok" | "pageCount" | "fillR
 /** Blog guardrail: protected-pool (dream company) JD paired with an early resume. */
 export function protectedPoolRisk(jd: JDRecord | undefined, version: VersionMeta | undefined, totalVersions: number): boolean {
   if (!jd || jd.pool !== "protected") return false;
-  const early = !version || /^v?0\.[01](\b|$)/i.test(version.versionTag ?? "") || versionNumber(version.versionTag) < 0.03;
-  return early || totalVersions < 3;
+  return isEarlyVersion(version?.versionTag) || totalVersions < 3;
 }
 
 export const PROTECTED_POOL_WARNING =

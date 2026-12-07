@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
 import {
   EDITOR_SNIPPET_TEMPLATES,
   UI_PLACEHOLDERS,
@@ -36,6 +36,7 @@ export interface CardEditorProps {
   onChange: (next: string) => void;
   experiences: ExperienceRecord[];
   bullets: BulletRecord[];
+  commitImmediately?: boolean;
 }
 
 interface PickerTarget {
@@ -45,7 +46,7 @@ interface PickerTarget {
 }
 
 /** Flat card editor: Typst sections and `#cventry` blocks rendered as crisp hairline forms. */
-export function CardEditor({ code, onChange, experiences, bullets }: CardEditorProps) {
+export function CardEditor({ code, onChange, experiences, bullets, commitImmediately }: CardEditorProps) {
   const blocks = useMemo(() => parseTypstBlocks(code), [code]);
   const codeRef = useRef(code);
   codeRef.current = code;
@@ -146,6 +147,7 @@ export function CardEditor({ code, onChange, experiences, bullets }: CardEditorP
                 key={`h-${block.index}`}
                 block={block}
                 onCommit={(raw) => replace(block.index, raw)}
+                commitImmediately={commitImmediately}
                 onAddEntry={() => insertAfter(lastIndexOfSection(block.index), NEW_ENTRY)}
                 onRemove={() => remove(block.index)}
               />
@@ -159,6 +161,7 @@ export function CardEditor({ code, onChange, experiences, bullets }: CardEditorP
                 key={`c-${block.index}`}
                 block={block}
                 onCommit={(raw) => replace(block.index, raw)}
+                commitImmediately={commitImmediately}
                 onRemove={() => remove(block.index)}
                 onDuplicate={() => insertAfter(block.index, block.raw)}
                 onMoveUp={up === undefined ? undefined : () => swap(block.index, up)}
@@ -173,6 +176,7 @@ export function CardEditor({ code, onChange, experiences, bullets }: CardEditorP
               key={`r-${block.index}`}
               block={block}
               onCommit={(raw) => replace(block.index, raw)}
+              commitImmediately={commitImmediately}
               onRemove={block.kind === "header" ? undefined : () => remove(block.index)}
             />
           );
@@ -231,6 +235,10 @@ function useDraft<T>(source: T, serialize: (v: T) => string, onCommit: (raw: str
     editing.current = true;
     setDraft(next);
     pending.current = next;
+    if (delay === 0) {
+      flush();
+      return;
+    }
     clearTimeout(timer.current);
     timer.current = setTimeout(flush, delay);
   };
@@ -246,31 +254,37 @@ function useDraft<T>(source: T, serialize: (v: T) => string, onCommit: (raw: str
     editing.current = true;
   };
 
-  return { draft, update, flush, onBlurCapture, onFocusCapture };
+  const onKeyDownCapture = (event: KeyboardEvent<HTMLElement>) => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") flush();
+  };
+
+  return { draft, update, flush, onBlurCapture, onFocusCapture, onKeyDownCapture };
 }
 
 function HeadingRow({
   block,
   onCommit,
+  commitImmediately,
   onAddEntry,
   onRemove,
 }: {
   block: TypstBlock;
   onCommit: (raw: string) => void;
+  commitImmediately?: boolean;
   onAddEntry: () => void;
   onRemove: () => void;
 }) {
   const title = block.headingTitle ?? "";
   const icon = block.headingIcon;
-  const { draft, update, onBlurCapture, onFocusCapture } = useDraft(
+  const { draft, update, onBlurCapture, onFocusCapture, onKeyDownCapture } = useDraft(
     title,
     (t) => t,
     (t) => onCommit(buildHeadingCode(t || "模块", icon)),
-    500,
+    commitImmediately ? 0 : 500,
   );
   const [confirm, setConfirm] = useState(false);
   return (
-    <div className="rvs-sec" onBlurCapture={onBlurCapture} onFocusCapture={onFocusCapture}>
+    <div className="rvs-sec" onBlurCapture={onBlurCapture} onFocusCapture={onFocusCapture} onKeyDownCapture={onKeyDownCapture}>
       <span className="rvs-sec-icon" title={icon ? `#fa[#${icon}]` : "模块标题"}>
         <FaHeadingIcon icon={icon} size={13} />
       </span>
@@ -302,6 +316,7 @@ function HeadingRow({
 function CventryCard({
   block,
   onCommit,
+  commitImmediately,
   onRemove,
   onDuplicate,
   onMoveUp,
@@ -311,6 +326,7 @@ function CventryCard({
 }: {
   block: TypstBlock;
   onCommit: (raw: string) => void;
+  commitImmediately?: boolean;
   onRemove: () => void;
   onDuplicate: () => void;
   onMoveUp?: () => void;
@@ -319,10 +335,11 @@ function CventryCard({
   libraryCount: number;
 }) {
   const source = block.cventry ?? blankFields();
-  const { draft, update, flush, onBlurCapture, onFocusCapture } = useDraft<CventryFields>(
+  const { draft, update, flush, onBlurCapture, onFocusCapture, onKeyDownCapture } = useDraft<CventryFields>(
     source,
     (f) => buildCventryCode(f),
     onCommit,
+    commitImmediately ? 0 : undefined,
   );
   const [raw, setRaw] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -347,6 +364,7 @@ function CventryCard({
         block={block}
         label="经历卡片 · 源码"
         onCommit={onCommit}
+        commitImmediately={commitImmediately}
         onRemove={onRemove}
         extraAction={
           <button type="button" className="rvs-btn rvs-btn-sm rvs-btn-ghost" onClick={() => setRaw(false)}>
@@ -358,7 +376,7 @@ function CventryCard({
   }
 
   return (
-    <div className="rvs-card" onBlurCapture={onBlurCapture} onFocusCapture={onFocusCapture}>
+    <div className="rvs-card" onBlurCapture={onBlurCapture} onFocusCapture={onFocusCapture} onKeyDownCapture={onKeyDownCapture}>
       <div className="rvs-card-head">
         <span className="rvs-card-kind">经历条目</span>
         <span className="rvs-card-lines">
@@ -499,22 +517,26 @@ function RawCard({
   block,
   label,
   onCommit,
+  commitImmediately,
   onRemove,
   extraAction,
 }: {
   block: TypstBlock;
   label?: string;
   onCommit: (raw: string) => void;
+  commitImmediately?: boolean;
   onRemove?: () => void;
   extraAction?: ReactNode;
 }) {
-  const { draft, update, onBlurCapture, onFocusCapture } = useDraft(block.raw, (s) => s, onCommit, 400);
+  const { draft, update, onBlurCapture, onFocusCapture, onKeyDownCapture } = useDraft(
+    block.raw, (s) => s, onCommit, commitImmediately ? 0 : 400,
+  );
   const [open, setOpen] = useState(block.kind !== "header");
   const [confirm, setConfirm] = useState(false);
   const kindLabel = label ?? (block.kind === "header" ? "页眉 · 个人信息与排版前导" : "自定义 Typst 块");
   const rows = Math.min(12, Math.max(3, draft.split("\n").length));
   return (
-    <div className={cx("rvs-card", block.kind === "header" && "rvs-card-header")} onBlurCapture={onBlurCapture} onFocusCapture={onFocusCapture}>
+    <div className={cx("rvs-card", block.kind === "header" && "rvs-card-header")} onBlurCapture={onBlurCapture} onFocusCapture={onFocusCapture} onKeyDownCapture={onKeyDownCapture}>
       <div className={cx("rvs-card-head", !open && "is-collapsed")}>
         <span className="rvs-card-kind">{kindLabel}</span>
         <span className="rvs-card-lines">

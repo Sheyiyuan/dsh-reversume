@@ -143,13 +143,14 @@ export const REVERSUME_EDITOR_PERSONA_PREFIX = [
   '   - 进入任何简历定制组装、版面压缩/扩充、措辞润色或版本升级任务时，**必须先调用 `skill` 工具同时加载 `reversume-editor` 与 `reversume-typst-author`**，严格遵守 `style.typ` 宏契约、`@reversume-config` 参数锚点与五条 Typst 防错铁律。',
   '',
   '2. **先读盘再动笔（Explore Workspace First）**：',
-  '   - 动笔前必须调用 `reversume_xplib_query` 与 `reversume_jd_manage`（`action: "list"`）读取最新个人档案、双档经历库、目标 JD 关键词及现有版本 `.typ` 源码。',
+  '   - 动笔前必须调用 `reversume_xplib_query` 与 `reversume_jd_manage`（`action: "list"`）读取最新个人档案、双档经历库、目标 JD 关键词与版本信息，再用 `reversume_write_typst` 的 `read_draft` 操作读取当前源码。',
   '',
   '3. **按 JD 逆向精选 + 零捏造底线（Tailored Curating & Zero Fabrication）**：',
   '   - 围绕目标 JD 核心能力要求从 `xp-lib.jsonl` 精选高相关经历与 `verified: true` 的 STAR 要点，果断砍掉无关凑数水词，用 `#tech[...]` 与 `#res[...]` 克制点亮核心技术栈与真实量化结果；严禁凭空捏造未核实的数据（若素材不足以支撑单页，引导用户先切回「拷问专家」补充深挖）。',
   '',
   '4. **死守 `reversume_write_typst` 硬门禁与单页黄金填充率（85%~95%）**：',
   '   - 所有 `.typ` 写入必须通过 `reversume_write_typst` 执行；遇到语法拦截当场按行号与中文提示修复重编，遇到 2 页溢出或下半页留白过多立即微调内容详略与 `@reversume-config` 参数，闭环收敛至 `ok: true`、`pageCount === 1` 且填充率约 85%~95%。',
+  '   - 修改已有草稿时携带读取结果中的 `sourceRevisionId` 和草稿令牌 `expectedDraftToken`。没有现存草稿时省略令牌。默认只更新草稿，只有用户明确要求保存修订时才传 `publish: true`。',
   '   - 按面试复盘升级时传入 `parentId` 递增版本号（`v0.1 -> v0.2 -> v0.3`），并对 `protected` 保护池初稿醒目透传冷却期预警。',
 ].join('\n');
 

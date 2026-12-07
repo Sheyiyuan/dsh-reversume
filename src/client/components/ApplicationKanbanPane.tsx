@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   UI_PLACEHOLDERS,
   buildInterviewRetroDraft,
@@ -7,10 +7,12 @@ import {
   APPLICATION_CHANNEL_PRESETS,
   APPLICATION_STATUSES,
   APPLICATION_STATUS_LABELS,
+  hasSubmittedApplication,
   INTERVIEW_STAGE_PRESETS,
   type ApplicationRecord,
   type ApplicationStatus,
   type JDPool,
+  type VersionMeta,
 } from "../../shared/schema.js";
 import { errorMessage } from "../api.js";
 import { useStudio } from "../context.js";
@@ -20,6 +22,8 @@ import {
   PROTECTED_POOL_WARNING,
   Segmented,
   cx,
+  isEarlyVersion,
+  shortRevisionId,
   versionNumber,
 } from "./ui.js";
 
@@ -57,6 +61,7 @@ interface AddAppDraft {
   roleTitle: string;
   pool: JDPool;
   versionId: string;
+  revisionId: string;
   versionTag: string;
   channel: string;
   status: ApplicationStatus;
@@ -65,12 +70,49 @@ interface AddAppDraft {
   notes: string;
 }
 
+type ApplicationVersion = Pick<ApplicationRecord, "versionId" | "revisionId" | "versionTag">;
+
+type SelectableRevision = VersionMeta & { revisionId: string };
+
+function isSelectableRevision(version: VersionMeta): version is SelectableRevision {
+  return !!version.revisionId && !version.readOnly && !version.isSnapshot && !version.draftOnly;
+}
+
+export function applicationRevisionOptions(
+  current: VersionMeta | undefined,
+  history: VersionMeta[] = [],
+): SelectableRevision[] {
+  if (!current || !isSelectableRevision(current)) return [];
+  const choices = new Map([[current.revisionId, current]]);
+  for (const revision of history) {
+    if (revision.id === current.id && isSelectableRevision(revision) && !choices.has(revision.revisionId)) {
+      choices.set(revision.revisionId, revision);
+    }
+  }
+  return [...choices.values()];
+}
+
+function versionKey({ versionId, revisionId, versionTag }: ApplicationVersion): string {
+  if (versionId) return JSON.stringify([versionId, revisionId || ""]);
+  return versionTag ? `tag:${versionTag}` : "unlinked";
+}
+
+function versionLabel(link: ApplicationVersion, version?: VersionMeta): string {
+  const tag = link.versionTag || version?.versionTag;
+  const name = [tag, version?.name].filter(Boolean).join(" · ") || "简历版本";
+  if (link.revisionId) return `${name} · ${shortRevisionId(link.revisionId)}`;
+  if (link.versionId || tag) return `${name} · 未固定修订`;
+  return "未关联版本";
+}
+
 /**
  * Tab 4 — Application Status Tracking & Interview Progress Kanban Board (投递追踪与面试进度看板).
  * Tracks every application from planned -> applied (exact click timestamp) -> viewed -> interviewing -> offer / rejected,
  * with funnel & per-version A/B conversion stats and 1-click interview retro handoff to 拷问专家.
  */
-export function ApplicationKanbanPane() {
+export function ApplicationKanbanPane({ onDownloadPdf }: {
+  onDownloadPdf?: (id: string, revisionId?: string) => Promise<void>;
+}) {
   const {
     api,
     workspace,
@@ -78,13 +120,13 @@ export function ApplicationKanbanPane() {
     toast,
     activeVersionId,
     openCopilotWithDraft,
-    draftContext,
   } = useStudio();
 
   const applications = workspace?.applications ?? [];
   const jds = workspace?.jds ?? [];
   const versions = workspace?.versions ?? [];
-  const realVersions = useMemo(() => versions.filter((v) => !v.isSnapshot), [versions]);
+  const selectableVersions = useMemo(() => versions.filter(isSelectableRevision), [versions]);
+  const versionsById = useMemo(() => new Map(versions.map((version) => [version.id, version])), [versions]);
 
   const [poolFilter, setPoolFilter] = useState<"all" | JDPool>("all");
   const [versionFilter, setVersionFilter] = useState<string>("all");
@@ -97,20 +139,56 @@ export function ApplicationKanbanPane() {
   const [advNextTime, setAdvNextTime] = useState("");
   const [advNote, setAdvNote] = useState("");
   const [modalDraft, setModalDraft] = useState<AddAppDraft | null>(null);
+  const [revisionHistory, setRevisionHistory] = useState<{
+    versionId: string;
+    headRevisionId: string;
+    revisions?: VersionMeta[];
+    error?: string;
+  }>();
+  const [historyRetry, setHistoryRetry] = useState(0);
   const [armedDeleteId, setArmedDeleteId] = useState<string | null>(null);
+  const editedApp = modalDraft?.id ? applications.find((app) => app.id === modalDraft.id) : undefined;
+  const lockedVersion = !!editedApp?.revisionId && hasSubmittedApplication(editedApp.status, editedApp);
+  const selectedVersion = selectableVersions.find((version) => version.id === modalDraft?.versionId);
+  const historyVersionId = !lockedVersion ? selectedVersion?.id : undefined;
+  const headRevisionId = selectedVersion?.revisionId;
+  const history = revisionHistory?.versionId === historyVersionId && revisionHistory?.headRevisionId === headRevisionId
+    ? revisionHistory
+    : undefined;
+  const revisionOptions = applicationRevisionOptions(selectedVersion, history?.revisions);
+  const hasSelectedRevision = revisionOptions.some((revision) => revision.revisionId === modalDraft?.revisionId);
+  const getSubmissionRevision = (link: ApplicationVersion) => link.versionId
+    ? link.revisionId || selectableVersions.find((version) => version.id === link.versionId)?.revisionId
+    : undefined;
+  const modalSubmissionRevision = modalDraft ? getSubmissionRevision(modalDraft) : undefined;
 
-  const versionTags = useMemo(() => {
-    const set = new Set<string>();
-    for (const v of realVersions) if (v.versionTag) set.add(v.versionTag);
-    for (const a of applications) if (a.versionTag) set.add(a.versionTag);
-    return [...set].sort((a, b) => versionNumber(a) - versionNumber(b) || a.localeCompare(b));
-  }, [realVersions, applications]);
+  useEffect(() => {
+    if (!historyVersionId || !headRevisionId) return;
+    const controller = new AbortController();
+    void api.listVersionRevisions(historyVersionId, controller.signal)
+      .then(({ revisions }) => {
+        if (!controller.signal.aborted) setRevisionHistory({ versionId: historyVersionId, headRevisionId, revisions });
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setRevisionHistory({ versionId: historyVersionId, headRevisionId, error: errorMessage(err) });
+      });
+    return () => controller.abort();
+  }, [api, historyVersionId, headRevisionId, historyRetry]);
+
+  const versionOptions = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const app of applications) {
+      labels.set(versionKey(app), versionLabel(app, versionsById.get(app.versionId ?? "")));
+    }
+    return labels;
+  }, [applications, versionsById]);
+  const activeVersionFilter = versionOptions.has(versionFilter) ? versionFilter : "all";
 
   const filteredApps = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return applications
       .filter((a) => poolFilter === "all" || a.pool === poolFilter)
-      .filter((a) => versionFilter === "all" || (a.versionTag ?? "") === versionFilter)
+      .filter((a) => activeVersionFilter === "all" || versionKey(a) === activeVersionFilter)
       .filter((a) => {
         if (!q) return true;
         return [
@@ -118,6 +196,7 @@ export function ApplicationKanbanPane() {
           a.roleTitle,
           a.channel ?? "",
           a.versionTag ?? "",
+          a.revisionId ?? "",
           a.interviewStage ?? "",
           a.notes ?? "",
           ...(a.timeline ?? []).map((t) => `${t.stage} ${t.note ?? ""}`),
@@ -127,15 +206,14 @@ export function ApplicationKanbanPane() {
           .includes(q);
       })
       .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
-  }, [applications, poolFilter, versionFilter, searchQuery]);
+  }, [applications, poolFilter, activeVersionFilter, searchQuery]);
 
   // Funnel metrics (computed across pool-filtered / all applications)
   const funnel = useMemo(() => {
-    const submitted = filteredApps.filter((a) => a.status !== "planned");
+    const submitted = filteredApps.filter((a) => hasSubmittedApplication(a.status, a));
     const total = submitted.length;
-    const viewedOrBeyond = submitted.filter(
-      (a) => a.status === "viewed" || a.status === "interviewing" || a.status === "offer",
-    ).length;
+    const isViewed = (status: ApplicationStatus | undefined) => status === "viewed" || status === "interviewing" || status === "offer";
+    const viewedOrBeyond = submitted.filter((a) => isViewed(a.status) || a.timeline?.some((t) => isViewed(t.status))).length;
     const interviewed = submitted.filter(
       (a) =>
         a.status === "interviewing" ||
@@ -146,10 +224,10 @@ export function ApplicationKanbanPane() {
     const pct = (n: number) => (total > 0 ? `${Math.round((n / total) * 100)}%` : "—");
 
     // Per-version A/B conversion breakdown
-    const byVer = new Map<string, { total: number; interviewed: number; offers: number }>();
+    const byVer = new Map<string, { tag: string; total: number; interviewed: number; offers: number }>();
     for (const a of submitted) {
-      const key = a.versionTag?.trim() || "未标注";
-      const cur = byVer.get(key) ?? { total: 0, interviewed: 0, offers: 0 };
+      const key = versionKey(a);
+      const cur = byVer.get(key) ?? { tag: a.versionTag ?? "", total: 0, interviewed: 0, offers: 0 };
       cur.total += 1;
       const reachedInterview =
         a.status === "interviewing" ||
@@ -160,12 +238,12 @@ export function ApplicationKanbanPane() {
       byVer.set(key, cur);
     }
     const versionStats = [...byVer.entries()]
-      .sort(([a], [b]) => versionNumber(a) - versionNumber(b) || a.localeCompare(b))
-      .map(([tag, s]) => ({ tag, ...s }));
+      .map(([key, stats]) => ({ key, label: versionOptions.get(key) ?? "未关联版本", ...stats }))
+      .sort((a, b) => versionNumber(a.tag) - versionNumber(b.tag) || a.label.localeCompare(b.label));
 
     return {
       total,
-      planned: filteredApps.length - total,
+      planned: filteredApps.filter((a) => a.status === "planned" && !hasSubmittedApplication(a.status, a)).length,
       viewedCount: viewedOrBeyond,
       viewedRate: pct(viewedOrBeyond),
       interviewCount: interviewed,
@@ -173,7 +251,7 @@ export function ApplicationKanbanPane() {
       offers,
       versionStats,
     };
-  }, [filteredApps]);
+  }, [filteredApps, versionOptions]);
 
   const byColumn = useMemo(() => {
     const map: Record<ApplicationStatus, ApplicationRecord[]> = {
@@ -198,10 +276,11 @@ export function ApplicationKanbanPane() {
         id: app.id,
         status: "applied",
         at: clickIso,
+        revisionId: getSubmissionRevision(app),
       });
       patchWorkspace((prev) => ({ ...prev, applications: res.applications }));
       const ts = formatAppTimestamp(res.application.appliedAt ?? clickIso);
-      const isProtectedEarly = app.pool === "protected" && versionNumber(app.versionTag) < 3;
+      const isProtectedEarly = app.pool === "protected" && isEarlyVersion(app.versionTag);
       toast(
         isProtectedEarly
           ? `已记录投递 · ${ts}（注意：该岗位属保护池，建议下轮尽快升级至 v0.3+）`
@@ -238,6 +317,9 @@ export function ApplicationKanbanPane() {
         nextInterviewAt: advNextTime.trim() || undefined,
         note: advNote.trim() || undefined,
         at: clickIso,
+        ...(!hasSubmittedApplication(app.status, app) && hasSubmittedApplication(advStatus) && {
+          revisionId: getSubmissionRevision(app),
+        }),
       });
       patchWorkspace((prev) => ({ ...prev, applications: res.applications }));
       setAdvancingId(null);
@@ -268,21 +350,33 @@ export function ApplicationKanbanPane() {
   };
 
   const handleSendToGrill = (app: ApplicationRecord) => {
-    const draft = buildInterviewRetroDraft(app, draftContext);
+    const draft = buildInterviewRetroDraft(app);
     openCopilotWithDraft("reversume-grill", draft);
     toast("已切换到「拷问专家」并预填 10 分钟面试复盘草稿", "success");
   };
 
+  const handleDownloadRevision = async (app: ApplicationRecord) => {
+    if (!onDownloadPdf || !app.versionId || !app.revisionId) return;
+    setBusyId(app.id);
+    try {
+      await onDownloadPdf(app.versionId, app.revisionId);
+    } catch (err) {
+      toast(`导出失败：${errorMessage(err)}`, "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const openAddModal = () => {
-    const activeVer =
-      realVersions.find((v) => v.id === activeVersionId) ?? realVersions[0];
+    const activeVer = selectableVersions.find((v) => v.id === activeVersionId) ?? selectableVersions[0];
     setModalDraft({
       jdId: "",
       company: "",
       roleTitle: "",
       pool: "practice",
       versionId: activeVer?.id ?? "",
-      versionTag: activeVer?.versionTag ?? "v0.1",
+      revisionId: activeVer?.revisionId ?? "",
+      versionTag: activeVer?.versionTag ?? "",
       channel: APPLICATION_CHANNEL_PRESETS[0],
       status: "planned",
       interviewStage: "",
@@ -299,6 +393,7 @@ export function ApplicationKanbanPane() {
       roleTitle: app.roleTitle,
       pool: app.pool,
       versionId: app.versionId ?? "",
+      revisionId: app.revisionId ?? "",
       versionTag: app.versionTag ?? "",
       channel: app.channel ?? "",
       status: app.status,
@@ -314,7 +409,13 @@ export function ApplicationKanbanPane() {
       toast("请填写公司名称与投递岗位", "warn");
       return;
     }
+    if (markAppliedNow && !modalSubmissionRevision) {
+      toast("请先选择用于投递的简历修订", "warn");
+      return;
+    }
     const clickIso = new Date().toISOString();
+    const bindingChanged = !editedApp || versionKey(editedApp) !== versionKey(modalDraft);
+    const revisionId = markAppliedNow ? modalSubmissionRevision : modalDraft.revisionId || undefined;
     setBusyId("modal");
     try {
       const res = await api.saveApplication({
@@ -324,8 +425,11 @@ export function ApplicationKanbanPane() {
           company: modalDraft.company.trim(),
           roleTitle: modalDraft.roleTitle.trim(),
           pool: modalDraft.pool,
-          versionId: modalDraft.versionId || undefined,
-          versionTag: modalDraft.versionTag.trim() || undefined,
+          ...((bindingChanged || markAppliedNow) && modalDraft.versionId && {
+            versionId: modalDraft.versionId,
+            versionTag: modalDraft.versionTag || undefined,
+            revisionId,
+          }),
           channel: modalDraft.channel.trim() || undefined,
           status: markAppliedNow ? "applied" : modalDraft.status,
           appliedAt: markAppliedNow ? clickIso : undefined,
@@ -412,18 +516,18 @@ export function ApplicationKanbanPane() {
 
           {funnel.versionStats.length > 0 && (
             <div className="rvs-kb-ab" data-kanban-version-ab="">
-              <span className="rvs-kb-ab-title">版本 A/B 转化</span>
+              <span className="rvs-kb-ab-title">按简历修订统计</span>
               <div className="rvs-row-wrap">
                 {funnel.versionStats.map((vs) => (
                   <span
-                    key={vs.tag}
+                    key={vs.key}
                     className={cx(
                       "rvs-badge rvs-mono",
                       vs.interviewed > 0 ? "rvs-badge-ok" : "rvs-badge-brand",
                     )}
-                    title={`${vs.tag}：共投递 ${vs.total} 份，约面 ${vs.interviewed} 次，Offer ${vs.offers} 个`}
+                    title={`${vs.label}：共投递 ${vs.total} 份，约面 ${vs.interviewed} 次，Offer ${vs.offers} 个`}
                   >
-                    {vs.tag}: {vs.interviewed}/{vs.total} 约面
+                    {vs.label} · {vs.interviewed}/{vs.total} 约面
                   </span>
                 ))}
               </div>
@@ -446,14 +550,14 @@ export function ApplicationKanbanPane() {
           <select
             className="rvs-select"
             style={{ width: "auto", minWidth: 112, maxWidth: 160, height: 26, fontSize: 11.5 }}
-            value={versionFilter}
-            aria-label="按简历版本筛选"
+            value={activeVersionFilter}
+            aria-label="按简历修订筛选"
             onChange={(e) => setVersionFilter(e.currentTarget.value)}
           >
-            <option value="all">全部简历版本</option>
-            {versionTags.map((tag) => (
-              <option key={tag} value={tag}>
-                版本 {tag}
+            <option value="all">全部简历修订</option>
+            {[...versionOptions].map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
               </option>
             ))}
           </select>
@@ -501,10 +605,11 @@ export function ApplicationKanbanPane() {
                     const timelineOpen = !!expandedTimelines[app.id];
                     const isAdvancing = advancingId === app.id;
                     const isBusy = busyId === app.id;
+                    const canMarkApplied = Boolean(getSubmissionRevision(app));
                     const protectedEarly =
                       app.pool === "protected" &&
                       app.status === "planned" &&
-                      versionNumber(app.versionTag) < 3;
+                      isEarlyVersion(app.versionTag);
 
                     return (
                       <article
@@ -561,8 +666,8 @@ export function ApplicationKanbanPane() {
                             <Icon name={app.pool === "protected" ? "shieldAlert" : "shieldCheck"} size={10} />
                             {app.pool === "protected" ? "保护池" : "练兵池"}
                           </span>
-                          {app.versionTag && (
-                            <span className="rvs-ver-tag">{app.versionTag}</span>
+                          {(app.versionTag || app.versionId) && (
+                            <span className="rvs-ver-tag" title={app.revisionId}>{versionOptions.get(versionKey(app))}</span>
                           )}
                           {app.channel && (
                             <span className="rvs-badge">{app.channel}</span>
@@ -607,7 +712,8 @@ export function ApplicationKanbanPane() {
                             <button
                               type="button"
                               className="rvs-btn rvs-btn-sm rvs-btn-primary"
-                              disabled={isBusy}
+                              disabled={isBusy || !canMarkApplied}
+                              title={!canMarkApplied ? "请先在投递记录中选择简历修订" : undefined}
                               onClick={() => void handleMarkAppliedNow(app)}
                               data-mark-applied-btn=""
                             >
@@ -634,6 +740,18 @@ export function ApplicationKanbanPane() {
                           >
                             <Icon name="flame" size={11} /> 发给拷问专家复盘
                           </button>
+
+                          {onDownloadPdf && app.versionId && app.revisionId && (
+                            <button
+                              type="button"
+                              className="rvs-btn rvs-btn-sm"
+                              title="导出此投递关联的 PDF 修订"
+                              disabled={isBusy}
+                              onClick={() => void handleDownloadRevision(app)}
+                            >
+                              <Icon name="pdf" size={11} /> 修订 PDF
+                            </button>
+                          )}
 
                           {(app.timeline?.length ?? 0) > 0 && (
                             <button
@@ -737,7 +855,7 @@ export function ApplicationKanbanPane() {
                               <button
                                 type="button"
                                 className="rvs-btn rvs-btn-sm rvs-btn-primary"
-                                disabled={isBusy}
+                                disabled={isBusy || (app.status === "planned" && advStatus !== "planned" && advStatus !== "rejected" && !canMarkApplied)}
                                 onClick={() => void handleConfirmAdvance(app)}
                                 data-advance-submit=""
                               >
@@ -806,7 +924,7 @@ export function ApplicationKanbanPane() {
                 <button
                   type="button"
                   className="rvs-btn rvs-btn-primary"
-                  disabled={busyId === "modal"}
+                  disabled={busyId === "modal" || !modalSubmissionRevision}
                   onClick={() => void handleSaveModal(true)}
                   data-app-modal-apply=""
                 >
@@ -889,32 +1007,84 @@ export function ApplicationKanbanPane() {
                 ]}
               />
             </div>
-            <div className="rvs-field">
-              <label className="rvs-label">使用简历版本</label>
+            <label className="rvs-field">
+              <span className="rvs-label">简历版本</span>
               <select
                 className="rvs-select"
                 value={modalDraft.versionId}
+                disabled={lockedVersion}
+                title={lockedVersion ? "已投递记录固定到原简历修订" : undefined}
                 onChange={(e) => {
-                  const vid = e.currentTarget.value;
-                  const picked = realVersions.find((v) => v.id === vid);
+                  const id = e.currentTarget.value;
+                  const picked = selectableVersions.find((version) => version.id === id);
+                  if (id && !picked) return;
                   setModalDraft({
                     ...modalDraft,
-                    versionId: vid,
-                    versionTag: picked?.versionTag ?? modalDraft.versionTag,
+                    versionId: picked?.id ?? "",
+                    revisionId: picked?.revisionId ?? "",
+                    versionTag: picked?.versionTag ?? "",
                   });
                 }}
               >
-                <option value="">不绑定版本</option>
-                {realVersions.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.versionTag} · {v.name}
+                {(!modalDraft.id || !modalDraft.versionId) && (
+                  <option value="">{!modalDraft.versionId && modalDraft.versionTag ? versionLabel(modalDraft) : "不绑定简历"}</option>
+                )}
+                {modalDraft.versionId && !selectedVersion && (
+                  <option value={modalDraft.versionId}>{versionsById.get(modalDraft.versionId)?.name ?? modalDraft.versionId}</option>
+                )}
+                {selectableVersions.map((version) => (
+                  <option key={version.id} value={version.id}>
+                    {versionLabel({ versionId: version.id, revisionId: version.revisionId, versionTag: version.versionTag }, version)}
                   </option>
                 ))}
               </select>
-            </div>
+            </label>
           </div>
 
-          {modalDraft.pool === "protected" && versionNumber(modalDraft.versionTag) < 3 && (
+          {modalDraft.versionId && (
+            <div className="rvs-field">
+              <label className="rvs-field">
+                <span className="rvs-label">使用简历修订</span>
+                <select
+                  className="rvs-select"
+                  value={modalDraft.revisionId}
+                  disabled={lockedVersion || !revisionOptions.length}
+                  title={lockedVersion ? "已投递记录固定到原简历修订" : undefined}
+                  onChange={(e) => {
+                    const revision = revisionOptions.find((item) => item.revisionId === e.currentTarget.value);
+                    if (revision) setModalDraft({ ...modalDraft, revisionId: revision.revisionId, versionTag: revision.versionTag });
+                  }}
+                >
+                  {!hasSelectedRevision && (
+                    <option value={modalDraft.revisionId}>
+                      {versionLabel(modalDraft, versionsById.get(modalDraft.versionId))}
+                    </option>
+                  )}
+                  {revisionOptions.map((revision) => (
+                    <option key={revision.revisionId} value={revision.revisionId}>
+                      {revision.versionTag} · {shortRevisionId(revision.revisionId)}
+                      {revision.revisionId === headRevisionId ? "（当前）" : ` · ${formatAppTimestamp(revision.updatedAt)}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {historyVersionId && !history && <span className="rvs-muted" role="status">正在读取历史修订…</span>}
+              {history?.error && (
+                <div className="rvs-row-wrap" role="status">
+                  <span className="rvs-muted">无法读取历史修订。{history.error}</span>
+                  <button type="button" className="rvs-btn rvs-btn-sm" onClick={() => {
+                    setRevisionHistory(undefined);
+                    setHistoryRetry((count) => count + 1);
+                  }}>重试</button>
+                </div>
+              )}
+            </div>
+          )}
+          {!modalSubmissionRevision && modalDraft.status === "planned" && (
+            <span className="rvs-muted">标记已投递前，请先选择简历修订。</span>
+          )}
+
+          {modalDraft.pool === "protected" && isEarlyVersion(modalDraft.versionTag) && (
             <div className="rvs-guard" role="alert">
               <Icon name="shieldAlert" size={14} />
               <div>

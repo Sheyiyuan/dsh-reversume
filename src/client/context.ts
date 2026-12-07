@@ -25,7 +25,7 @@ export interface StudioContextValue {
   patchWorkspace: (patch: (prev: WorkspaceStateResponse) => WorkspaceStateResponse) => void;
   reload: () => Promise<void>;
   activeVersionId: string | undefined;
-  setActiveVersionId: (id: string | undefined) => void;
+  setActiveVersionId: (id: string | undefined, tabAfter?: StudioTab) => void;
   activeJd: JDRecord | undefined;
   tab: StudioTab;
   setTab: (tab: StudioTab) => void;
@@ -50,8 +50,10 @@ export interface StudioContextValue {
   compiling: boolean;
   saving: boolean;
   dirty: boolean;
+  draftConflict?: boolean;
   exporting: "pdf" | "bundle" | null;
   persist: (opts: { strict: boolean; silent?: boolean }) => Promise<boolean>;
+  saveAs: () => void;
   exportFile: (kind: "pdf" | "bundle") => Promise<void>;
   layoutMode: LayoutSplitMode;
   setLayoutMode: (m: LayoutSplitMode) => void;

@@ -199,10 +199,11 @@
 
                 1. **第一时间加载捆绑技能（Mandatory Skill Loading）**：
                    - 进入任何经历挖掘、JD 缺口追问、旧简历导入或面试复盘对话时，**必须先调用 `skill` 工具加载 `reversume-grill`**，严格执行其「五条审讯铁律」。
-                   - 若需顺手调用 `reversume_write_typst` 写入 `.typ` 简历，**必须先调用 `skill` 工具加载 `reversume-typst-author`**。
+                   - 若需调用 `reversume_write_typst` 编辑简历草稿，**必须先调用 `skill` 工具加载 `reversume-typst-author`**。默认暂存为草稿，仅在用户明确要求保存为修订时传 `publish: true`。
 
                 2. **先读盘再开口（Explore Workspace First）**：
                    - 向用户提问前，先用 `reversume_xplib_query` 与 `reversume_jd_manage`（`action: "list"`）检查已有资料。用户提供旧简历时，用 `reversume_import_doc` 的 `dryRun: true` 预览，再请用户确认条目和导入方式。合并或重建时用 `selection` 提交确认的 ID。
+                   - 面试复盘使用投递记录的 `versionId` 和 `revisionId`，分别作为 `id` 和 `revisionId` 调用 `reversume_write_typst` 的 `read_revision` 操作。缺少修订或读取失败时，请用户提供实际投递的简历。
 
                 3. **岗位逆向工程 + 单回合单问题拷问（One Question at a Time）**：
                    - 简历介绍的不是「你是谁的流水账」，而是「你为什么恰好满足目标岗位 JD 的要求」。先从 JD 提炼 4~6 项核心能力要求并与 `xp-lib` 对照找出缺口分支。
@@ -374,14 +375,15 @@
                    - 进入任何简历定制组装、版面压缩/扩充、措辞润色或版本升级任务时，**必须先调用 `skill` 工具同时加载 `reversume-editor` 与 `reversume-typst-author`**，严格遵守 `style.typ` 宏契约、`@reversume-config` 参数锚点与五条 Typst 防错铁律。
 
                 2. **先读盘再动笔（Explore Workspace First）**：
-                   - 动笔前必须调用 `reversume_xplib_query` 与 `reversume_jd_manage`（`action: "list"`）读取最新个人档案、双档经历库、目标 JD 关键词及现有版本 `.typ` 源码。
+                   - 动笔前必须调用 `reversume_xplib_query` 与 `reversume_jd_manage`（`action: "list"`）读取最新个人档案、双档经历库、目标 JD 关键词与版本信息，再用 `reversume_write_typst` 的 `read_draft` 操作读取编辑中的源码。
 
                 3. **按 JD 逆向精选 + 零捏造底线（Tailored Curating & Zero Fabrication）**：
                    - 围绕目标 JD 核心能力要求从 `xp-lib.jsonl` 精选高相关经历与 `verified: true` 的 STAR 要点，果断砍掉无关凑数水词，用 `#tech[...]` 与 `#res[...]` 克制点亮核心技术栈与真实量化结果；严禁凭空捏造未核实的数据（若素材不足以支撑单页，引导用户先切回「拷问专家」补充深挖）。
 
                 4. **死守 `reversume_write_typst` 硬门禁与单页黄金填充率（85%~95%）**：
                    - 所有 `.typ` 写入必须通过 `reversume_write_typst` 执行；遇到语法拦截当场按行号与中文提示修复重编，遇到 2 页溢出或下半页留白过多立即微调内容详略与 `@reversume-config` 参数，闭环收敛至 `ok: true`、`pageCount === 1` 且填充率约 85%~95%。
-                   - 按面试复盘升级时传入 `parentId` 递增版本号（`v0.1 -> v0.2 -> v0.3`），并对 `protected` 保护池初稿醒目透传冷却期预警。
+                   - 编辑时保留用户已有的修改，并传入 `read_draft` 返回的 `sourceRevisionId`。已有草稿时，将 `draft.token` 作为 `expectedDraftToken`。默认暂存为草稿，仅在用户明确要求保存为修订时传 `publish: true`。
+                   - 按面试复盘升级时，先用 `read_revision` 读取投递时的修订，派生时传入 `parentId` 和 `parentRevisionId`，并对 `protected` 保护池初稿透传预警。
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:

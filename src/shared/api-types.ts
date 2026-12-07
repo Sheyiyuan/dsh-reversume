@@ -8,11 +8,14 @@ import type {
   JDPool,
   LayoutVerdict,
   ResumeProfile,
+  VersionDraft,
   VersionMeta,
   VisualConfig,
   XpRecord,
 } from "./schema.js";
 import type { TypstBlock } from "./typst-blocks.js";
+
+export type { VersionDraft } from "./schema.js";
 
 export const REVERSUME_API_BASE = "/dsh-reversume/api";
 
@@ -22,11 +25,14 @@ export interface PdfTextCheck {
   redacted: boolean;
 }
 
-export interface CheckedPdfExportResponse {
-  ok: true;
-  fileName: string;
+export interface ArchivedRevisionPdf {
   pdfBase64: string;
   textCheck: PdfTextCheck;
+}
+
+export interface CheckedPdfExportResponse extends ArchivedRevisionPdf {
+  ok: true;
+  fileName: string;
 }
 
 export type ImportMode = "merge" | "replace" | "snapshot";
@@ -194,6 +200,7 @@ export interface AdvanceApplicationRequest {
   cwd?: string;
   id: string;
   status?: ApplicationStatus;
+  revisionId?: string;
   interviewStage?: string;
   nextInterviewAt?: string;
   note?: string;
@@ -226,14 +233,37 @@ export interface VersionReadResponse {
   verdict: LayoutVerdict;
 }
 
+export interface VersionRevisionsResponse {
+  ok: true;
+  revisions: VersionMeta[];
+}
+
+export interface DraftRequest {
+  cwd?: string;
+  id: string;
+  action: "save" | "discard";
+  sourceRevisionId?: string;
+  typstCode?: string;
+  expectedDraftToken?: string | null;
+}
+
+export interface DraftResponse {
+  ok: true;
+  draft: VersionDraft | null;
+}
+
 export interface SaveVersionRequest {
   cwd?: string;
   id: string;
   typstCode?: string;
   meta?: Partial<VersionMeta>;
   cloneFromId?: string;
+  cloneFromRevisionId?: string;
+  clearJdId?: boolean;
+  sourceRevisionId?: string;
+  expectedDraftToken?: string | null;
   visualConfigPatch?: Partial<VisualConfig>;
-  /** When true (default for AI hard gate), refuses to overwrite `.typ` if compile fails */
+  /** When true, refuses to save a revision if compilation fails. */
   strictGate?: boolean;
   /** When true, compiles without persisting to disk (for live preview if desired) */
   dryRun?: boolean;
@@ -281,6 +311,7 @@ export interface WorkspaceStoreContract {
   isInitialized(): boolean;
   ensureInitialized(opts?: { seedStarter?: boolean; jdId?: string }): WorkspaceStateResponse;
   getState(): WorkspaceStateResponse;
+  loadBlankTypst(profile?: ResumeProfile): string;
   readProfile(): ResumeProfile;
   saveProfile(patch: Partial<ResumeProfile>): ResumeProfile;
   readXpRecords(): XpRecord[];
@@ -307,12 +338,23 @@ export interface WorkspaceStoreContract {
   saveJD(input: Partial<JDRecord> & { title: string; content: string }): JDRecord;
   deleteJD(id: string): boolean;
   listVersions(): VersionMeta[];
-  readVersion(id: string): { meta: VersionMeta; typstCode: string } | undefined;
+  listVersionRevisions(id: string): VersionMeta[];
+  readVersion(id: string, revisionId?: string): { meta: VersionMeta; typstCode: string } | undefined;
+  readRevisionPdf(id: string, revisionId: string, redacted: boolean): ArchivedRevisionPdf | undefined;
+  archiveRevisionPdf(
+    version: { meta: VersionMeta; typstCode: string },
+    redacted: boolean,
+    pdf: ArchivedRevisionPdf,
+  ): ArchivedRevisionPdf;
   saveVersion(
     id: string,
     typstCode: string,
     metaPatch?: Partial<VersionMeta>,
+    opts?: { sourceRevisionId?: string; expectedDraftToken?: string | null },
   ): VersionMeta;
+  getDraft(id: string): VersionDraft | undefined;
+  saveDraft(id: string, sourceRevisionId: string, typstCode: string, expectedDraftToken?: string | null): VersionDraft;
+  discardDraft(id: string, expectedDraftToken?: string | null): boolean;
   deleteVersion(id: string): boolean;
   listApplications(): ApplicationRecord[];
   getApplication(id: string): ApplicationRecord | undefined;
@@ -323,6 +365,7 @@ export interface WorkspaceStoreContract {
   advanceApplication(input: {
     id: string;
     status?: ApplicationStatus;
+    revisionId?: string;
     interviewStage?: string;
     nextInterviewAt?: string;
     note?: string;

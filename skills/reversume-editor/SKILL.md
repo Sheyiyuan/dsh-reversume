@@ -17,7 +17,7 @@ whenToUse: "Use whenever composing a new tailored resume version from XP Lib, tu
 1. **读取完整工作区上下文**：
    - 调用 `reversume_xplib_query` 获取最新 `profile`、`experiences`、`bullets`（重点区分 `verified: true` 的已核实要点）以及现有 `versions` 元信息；
    - 调用 `reversume_jd_manage`（`action: "list"`）读取目标岗位 JD 的具体要求、`keywords` 与 `pool` 分池属性；
-   - 若在已有版本基础上精修或升版，先读取对应的 `.reversume/versions/<id>.typ` 源码，保留用户已调整好的合理个性化内容。
+   - 若在已有版本基础上精修或升版，先通过 `reversume_write_typst` 的 `action: "read_draft"` 读取当前草稿或最近保存的修订，保留用户已调整好的内容。
 2. **强制加载 `reversume-typst-author` 技能**：
    - 调用 `skill` 工具加载 `reversume-typst-author`，严格遵守 `style.typ` 宏契约（`#cventry`、`#tech`、`#res`、`#note`、`#ghrepo`、`#iconlink`、`#redact`、`#fa`）、`// === @reversume-config ===` 参数块以及 **五条强制 Typst 防错铁律**（单星号 `*加粗*`、邮箱 `\@` 转义、裸 `$`/`#`/`<` 转义、`- ` 后留空格、绝不删除顶部导入与配置锚点）。
 
@@ -43,9 +43,9 @@ whenToUse: "Use whenever composing a new tailored resume version from XP Lib, tu
 ## 三、死守 `reversume_write_typst` 编译器硬门禁与 85%–95% 闭环调优
 
 1. **严禁绕过编译门禁**：
-   - 所有简历版本的创建与修改**必须且只能**通过调用 `reversume_write_typst` 工具完成，绝不允许使用通用文件写入工具直接改写 `.reversume/versions/*.typ`！
+   - 通过 `reversume_write_typst` 修改草稿。传入读取时的 `sourceRevisionId` 和 `expectedDraftToken`（已有草稿时取 `draft.token`，没有草稿时省略此字段）。工具返回冲突时重新读取，核对最新草稿再继续编辑。用户明确要求保存为成稿修订时才传 `publish: true`。示例和历史快照只能复制后编辑。
 2. **编译报错零容忍自愈循环**：
-   - 若 `reversume_write_typst` 返回 `TYPST_HARD_GATE_REJECTED`，按 `diagnostics` 的行列号及 `hintZh` 修复语法。若返回 `TYPST_LAYOUT_GATE_REJECTED`，用返回的页数和溢出量检查版面。两种情况都保留已有版本。可以先用 `dryRun: true` 查看调整效果，再正式保存。
+   - 若 `reversume_write_typst` 返回 `TYPST_HARD_GATE_REJECTED`，按 `diagnostics` 的行列号及 `hintZh` 修复语法。若返回 `TYPST_LAYOUT_GATE_REJECTED`，用返回的页数和溢出量检查版面。两种情况都保留已有版本。可以先用 `dryRun: true` 查看调整效果。工具返回 `staged: true` 表示草稿已更新，用户可以在工作台检查后保存。
 3. **单页黄金饱满度（85%～95%）闭环收敛**：
    每次 `ok: true` 后，必须检查返回的真实版面遥测 `pageCount` 与 `fillRatio`，未达标前主动在同一轮内继续微调重编：
    - **当 `pageCount > 1`（换页溢出红线）**：绝不允许交付 2 页简历！优先合并精简次要要点的冗余字句、砍掉末尾孤行，再按需在安全范围内温和收紧 `@reversume-config`（如 `leading: 0.78em`、`list-spacing: 0.82em`、`margin-y: 0.8cm`、`font-size: 9.5pt`，正文字号严禁低于 `9.0pt`），重调 `reversume_write_typst` 直至 `pageCount === 1`。

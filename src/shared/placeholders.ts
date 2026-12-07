@@ -626,13 +626,18 @@ export function buildUndecidedCareerExploreDraft(ctx: DraftTemplateContext): str
 /**
  * 基于单条投递记录与最近面试时间线笔记，为「拷问专家」预填 10 分钟面试复盘提问草稿。
  */
-export function buildInterviewRetroDraft(
-  app: ApplicationRecord,
-  ctx: DraftTemplateContext = {},
-): string {
+export function buildInterviewRetroDraft(app: ApplicationRecord): string {
   const poolLabel = app.pool === "protected" ? "保护池（核心目标）" : "练兵池（实战试水）";
-  const versionLabel =
-    app.versionTag?.trim() || ctx.activeVersion?.versionTag?.trim() || "v0.1";
+  const versionDetails = [
+    app.versionTag?.trim(),
+    app.versionId ? `versionId: ${app.versionId}` : undefined,
+    app.revisionId ? `revisionId: ${app.revisionId}` : undefined,
+  ].filter(Boolean);
+  if (!app.revisionId) versionDetails.push("尚未固定修订");
+  const versionLabel = versionDetails.join(" · ");
+  const revisionRequest = app.versionId && app.revisionId
+    ? `核对简历原文时，请调用 reversume_write_typst(${JSON.stringify({ action: "read_revision", id: app.versionId, revisionId: app.revisionId })}) 读取投递时的修订。若找不到，请让我补充实际投递的成稿。`
+    : "需要核对当时的简历表述时，请先让我补充实际投递的成稿。";
   const stageLabel =
     app.interviewStage?.trim() || APPLICATION_STATUS_LABELS[app.status] || "面试环节";
   const channelPart = app.channel?.trim() ? ` · 投递渠道：${app.channel.trim()}` : "";
@@ -657,6 +662,7 @@ export function buildInterviewRetroDraft(
     "我在本轮面试中被追问 / 卡壳的地方是：【请补充面试官追问的核心问题或你觉得没答好的点】",
     "",
     "请先读取我的经历库、关联 JD 与投递记录，每次聚焦一个切入点帮我完成复盘：",
+    revisionRequest,
     "1. 拆解面试官追问背后的真实考察意图，定位是「经历细节挖得不够深」还是「简历表述给自己挖了坑」；",
     "2. 结合我真实做过的细节，整理出一套结构清晰、好消化的高分回答框架；",
     "3. 把这次补全的真实细节沉淀进经历库，并标注哪些简历表述需要在下一版中修订升级。",
@@ -783,7 +789,7 @@ export const ROLE_QUICK_PROMPT_TEMPLATES: Record<
       buildDraft: (ctx) =>
         [
           `请以当前简历版本「${ctx.activeVersion?.id ?? "v0.1-starter"}」（${ctx.activeVersion?.versionTag ?? "v0.1"}）为父版本，结合经历库最新沉淀的 STAR 要点与目标岗位 ${formatActiveJdSnapshot(ctx.activeJd)}，帮我派生升级一个新版本（例如升至 v0.2 / v0.3）。`,
-          "重点消除含糊虚浮或容易在面试中给自己挖坑的表述，强化可验证的技术动作与量化指标，并通过 reversume_write_typst 编译落盘。",
+          "重点消除含糊虚浮或容易在面试中给自己挖坑的表述，强化可验证的技术动作与量化指标，并通过 reversume_write_typst 校验后更新草稿。",
         ].join("\n"),
     },
   ],

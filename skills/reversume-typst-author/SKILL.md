@@ -6,7 +6,7 @@ whenToUse: "Use before calling reversume_write_typst or editing any .typ resume 
 
 # Reversume Typst Author · 一页简历排版与 `style.typ` 速查手册
 
-编写或修改 `.reversume/versions/<id>.typ` 时使用 `reversume_write_typst`。工具会在语法报错或超页时保留已有文件。单页版面的目标填充率为 **85%～95%**。
+使用 `reversume_write_typst` 的 `read_draft` 操作读取源码，再携带修订 ID 和草稿令牌写入草稿。语法报错或超页时保留已有草稿和成稿。单页版面的目标填充率为 **85%～95%**。
 
 ---
 
@@ -143,7 +143,7 @@ Typst **不是** Markdown，也**不是** LaTeX。调用 `reversume_write_typst`
 
 ## 四、单页填充率（85%～95%）调优
 
-语法检查通过后，`reversume_write_typst` 会返回 `pageCount`（总页数）、`fillRatio`（版心填充率）和 `overflowPt`（溢出点数）。使用 `dryRun: true` 可以先查看这些指标再保存。
+语法检查通过后，`reversume_write_typst` 会返回 `pageCount`（总页数）、`fillRatio`（版心填充率）和 `overflowPt`（溢出点数）。使用 `dryRun: true` 可以先查看这些指标再写入草稿。
 
 ### 情况 A：`pageCount > 1`（`[溢出] OVERFLOWED TO 2 PAGES` — 绝对红线！）
 校招简历正文拖出几行尾巴到第 2 页是大忌，必须立刻压回 `pageCount === 1`：

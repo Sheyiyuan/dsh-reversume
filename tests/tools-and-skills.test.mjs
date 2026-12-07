@@ -1082,7 +1082,7 @@ test('Typst tool results round-trip without optional fields and reject invalid t
   };
   const tool = toolsMod.createReversumeToolDefinitions({}, services)
     .find((definition) => definition.name === 'reversume_write_typst');
-  const args = { id: 'resume-v0.1', typstCode: '= Resume' };
+  const args = { id: 'resume-v0.1', typstCode: '= Resume', publish: true };
 
   const saved = await tool.execute(args);
   assert.equal(saved.saved, true);
@@ -1151,6 +1151,7 @@ test('4. reversume_write_typst Compiler Hard-Gate rejects **bold**, bare @email,
       {
         id: 'resume-v0.1',
         name: '初版逆向简历 V0.1',
+        publish: true,
         versionTag: 'v0.1',
         jdId: 'jd-dream-bigtech',
         typstCode: validStarterTypst,
@@ -1168,6 +1169,23 @@ test('4. reversume_write_typst Compiler Hard-Gate rejects **bold**, bare @email,
     const savedDiskBefore = services.resolveWorkspace(workspaceDir).readVersion('resume-v0.1');
     assert.ok(savedDiskBefore);
     assert.equal(savedDiskBefore.typstCode, validStarterTypst);
+
+    const opened = await writeTypst.execute({ id: 'resume-v0.1', action: 'read_draft' }, execCtx);
+    assert.equal(opened.typstCode, validStarterTypst);
+    assert.equal(opened.draft, null);
+    const revisedSource = validStarterTypst.replace('混合检索架构升级', '混合检索方案优化');
+    const staged = await writeTypst.execute({
+      id: 'resume-v0.1',
+      typstCode: revisedSource,
+      sourceRevisionId: opened.sourceRevisionId,
+      expectedDraftToken: null,
+    }, execCtx);
+    assert.equal(staged.staged, true);
+    assert.equal(staged.saved, false);
+    const reopened = await writeTypst.execute({ id: 'resume-v0.1', action: 'read_draft' }, execCtx);
+    assert.equal(reopened.typstCode, revisedSource);
+    assert.equal(reopened.draft.token, staged.draftToken);
+    assert.equal(services.resolveWorkspace(workspaceDir).readVersion('resume-v0.1').typstCode, validStarterTypst);
 
     // 4b. Broken Markdown `**加粗**` -> MUST be rejected by hard gate & MUST NOT overwrite `resume-v0.1.typ`!
     const brokenMarkdownBold = validStarterTypst.replace(
@@ -1293,6 +1311,63 @@ test('4. reversume_write_typst Compiler Hard-Gate rejects **bold**, bare @email,
     cleanup();
     rmSync(workspaceDir, { recursive: true, force: true });
   }
+});
+
+test('a new AI draft can be resumed but cannot be recorded as a submission before publication', async (t) => {
+  const { toolsMod } = sharedBuild;
+  const workspaceDir = mkdtempSync(join(tmpdir(), 'reversume-unpublished-ai-ws-'));
+  t.after(() => rmSync(workspaceDir, { recursive: true, force: true }));
+  const { services, cleanup } = await createTestHostServices(workspaceDir);
+  t.after(cleanup);
+
+  const byName = new Map(toolsMod.createReversumeToolDefinitions({}, services).map((tool) => [tool.name, tool]));
+  const writeTypst = byName.get('reversume_write_typst');
+  const appTool = byName.get('reversume_application_manage');
+  const store = services.resolveWorkspace(workspaceDir);
+  const id = 'ai-draft';
+  const typstCode = '= Ada Engineer\n\n- Developed and tested a scheduling service.\n';
+  const args = { id, typstCode, cwd: workspaceDir };
+  const staged = await writeTypst.execute(args);
+  assert.equal(staged.staged, true);
+  assert.equal(staged.saved, false);
+  assert.equal(staged.meta.draftOnly, true);
+
+  const draft = await writeTypst.execute({ id, action: 'read_draft', cwd: workspaceDir });
+  assert.equal(draft.typstCode, typstCode);
+  assert.equal(draft.sourceRevisionId, staged.meta.revisionId);
+  const baselineLookup = { id, action: 'read_revision', revisionId: draft.sourceRevisionId, cwd: workspaceDir };
+  assert.equal((await writeTypst.execute(baselineLookup)).ok, false);
+
+  const application = {
+    action: 'save',
+    company: 'Test Company',
+    roleTitle: 'Software Engineer',
+    versionId: id,
+    markAppliedNow: true,
+    cwd: workspaceDir,
+  };
+  await assert.rejects(appTool.execute(application), /修订/);
+  await assert.rejects(
+    appTool.execute({ ...application, revisionId: draft.sourceRevisionId }),
+    /修订/,
+  );
+  assert.deepEqual(store.listApplications(), []);
+
+  const published = await writeTypst.execute({
+    ...args,
+    publish: true,
+    sourceRevisionId: draft.sourceRevisionId,
+    expectedDraftToken: draft.draft.token,
+  });
+  assert.equal(published.saved, true);
+  assert.equal(published.meta.draftOnly, undefined);
+  assert.notEqual(published.meta.revisionId, draft.sourceRevisionId);
+  assert.equal((await writeTypst.execute(baselineLookup)).ok, false);
+
+  const submitted = await appTool.execute(application);
+  assert.equal(submitted.application.revisionId, published.meta.revisionId);
+  const saved = await writeTypst.execute({ ...baselineLookup, revisionId: published.meta.revisionId });
+  assert.equal(saved.typstCode, typstCode);
 });
 
 test('5. Cordis v4 un-injected plugin fiber Proxy safety (skills, tools, workingDirectory, agentPresets)', async () => {
@@ -1820,6 +1895,10 @@ test('9. reversume_application_manage tool & buildInterviewRetroDraft manage fun
       agent: { cwd: workspaceDir },
     };
 
+    const store = services.resolveWorkspace(workspaceDir);
+    const submitted = store.saveVersion('v0.1-starter', '= 候选人', { versionTag: 'v0.1' });
+    store.saveVersion('v0.1-starter', '= 新修订', { versionTag: 'v0.2' });
+
     // 1. Save with markAppliedNow
     const saved = await appTool.execute(
       {
@@ -1829,6 +1908,7 @@ test('9. reversume_application_manage tool & buildInterviewRetroDraft manage fun
         roleTitle: '前端研发实习生',
         pool: 'practice',
         versionId: 'v0.1-starter',
+        revisionId: submitted.revisionId,
         versionTag: 'v0.1',
         channel: '实习僧',
         markAppliedNow: true,
@@ -1837,6 +1917,7 @@ test('9. reversume_application_manage tool & buildInterviewRetroDraft manage fun
     );
     assert.equal(saved.ok, true);
     assert.equal(saved.application.status, 'applied');
+    assert.equal(saved.application.revisionId, submitted.revisionId);
     assert.ok(saved.application.appliedAt);
     assert.equal(saved.application.timeline.length, 1);
     assert.equal(saved.application.timeline[0].stage, '已投递');
@@ -1868,15 +1949,42 @@ test('9. reversume_application_manage tool & buildInterviewRetroDraft manage fun
     assert.equal(listed.funnel.byPool.practice, 1);
     assert.equal(listed.funnel.interviewRate, 1);
 
-    // 4. buildInterviewRetroDraft cites company, roleTitle, versionTag, interviewStage, and timeline notes
-    const retroDraft = placeholdersMod.buildInterviewRetroDraft(advanced.application, {
-      activeVersion: { id: 'v0.1-starter', name: '初始模板', versionTag: 'v0.1' },
+    // 4. The retro prompt uses the submitted revision, with a fallback question for unpinned records.
+    const retroDraft = placeholdersMod.buildInterviewRetroDraft({
+      ...advanced.application,
+      versionId: 'resume-fe',
+      revisionId: 'rev-archived',
     });
     assert.match(retroDraft, /星海互联科技/);
     assert.match(retroDraft, /前端研发实习生/);
     assert.match(retroDraft, /v0\.1/);
+    assert.match(retroDraft, /versionId: resume-fe/);
+    assert.match(retroDraft, /revisionId: rev-archived/);
+    assert.ok(retroDraft.includes('reversume_write_typst({"action":"read_revision","id":"resume-fe","revisionId":"rev-archived"})'));
     assert.match(retroDraft, /二面/);
     assert.match(retroDraft, /弱网协同冲突解决策略/);
+
+    const unpinnedRetro = placeholdersMod.buildInterviewRetroDraft({
+      ...advanced.application,
+      versionId: undefined,
+      versionTag: undefined,
+      revisionId: undefined,
+    });
+    assert.match(unpinnedRetro, /请先让我补充实际投递的成稿/);
+    assert.match(unpinnedRetro.split('\n')[0], /尚未固定修订/);
+    assert.doesNotMatch(unpinnedRetro, /read_revision|revisionId:/);
+
+    const closed = await appTool.execute({
+      action: 'save',
+      id: 'app-never-submitted',
+      company: '另一家公司',
+      roleTitle: '前端研发实习生',
+      status: 'rejected',
+    }, execCtx);
+    assert.equal(closed.funnel.total, 2);
+    assert.equal(closed.funnel.appliedCount, 1);
+    assert.equal(closed.funnel.interviewRate, 1);
+    await appTool.execute({ action: 'delete', id: 'app-never-submitted' }, execCtx);
 
     // 5. Delete
     const deleted = await appTool.execute({ action: 'delete', id: 'app-xinghai-fe' }, execCtx);

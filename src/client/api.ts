@@ -7,6 +7,7 @@ import {
   type DeleteJDResponse,
   type DeleteVersionResponse,
   type DeleteXpLibResponse,
+  type DraftResponse,
   type ImportDocumentRequest,
   type ImportDocumentResponse,
   type InitWorkspaceRequest,
@@ -20,6 +21,7 @@ import {
   type UpsertXpLibRequest,
   type UpsertXpLibResponse,
   type VersionReadResponse,
+  type VersionRevisionsResponse,
   type WorkspaceStateResponse,
 } from "../shared/api-types.js";
 import type { ResumeProfile } from "../shared/schema.js";
@@ -103,18 +105,31 @@ export function createApi(cwd: string | undefined) {
       sendJson<AdvanceApplicationResponse>("POST", "/applications/advance", { ...req, cwd: c }),
     deleteApplication: (id: string) =>
       sendJson<DeleteApplicationResponse>("POST", "/applications/delete", { cwd: c, id }),
-    readVersion: (id: string, signal?: AbortSignal) =>
-      getJson<VersionReadResponse>("/versions/read", { cwd: c, id }, signal),
+    getDraft: (id: string, signal?: AbortSignal) =>
+      getJson<DraftResponse>("/draft", { cwd: c, id }, signal),
+    saveDraft: (draft: {
+      id: string;
+      sourceRevisionId: string;
+      typstCode: string;
+      expectedDraftToken?: string | null;
+    }, signal?: AbortSignal) =>
+      sendJson<DraftResponse>("POST", "/draft", { ...draft, cwd: c, action: "save" }, signal),
+    discardDraft: (id: string, signal?: AbortSignal, expectedDraftToken?: string | null) =>
+      sendJson<DraftResponse>("POST", "/draft", { cwd: c, id, expectedDraftToken, action: "discard" }, signal),
+    readVersion: (id: string, signal?: AbortSignal, revisionId?: string) =>
+      getJson<VersionReadResponse>("/versions/read", { cwd: c, id, revisionId }, signal),
+    listVersionRevisions: (id: string, signal?: AbortSignal) =>
+      getJson<VersionRevisionsResponse>("/versions/revisions", { cwd: c, id }, signal),
     saveVersion: (req: Omit<SaveVersionRequest, "cwd">, signal?: AbortSignal) =>
       sendJson<SaveVersionResponse>("POST", "/versions/save", { ...req, cwd: c }, signal),
     deleteVersion: (id: string) => sendJson<DeleteVersionResponse>("POST", "/versions/delete", { cwd: c, id }),
-    pdfUrl: (id: string, redact?: boolean) =>
-      withQuery("/versions/pdf", { cwd: c, id, redact: redact === undefined ? undefined : redact ? "1" : "0" }),
-    checkedPdf: (id: string, redact?: boolean) =>
+    pdfUrl: (id: string, redact?: boolean, revisionId?: string) =>
+      withQuery("/versions/pdf", { cwd: c, id, revisionId, redact: redact === undefined ? undefined : redact ? "1" : "0" }),
+    checkedPdf: (id: string, redact?: boolean, revisionId?: string) =>
       getJson<CheckedPdfExportResponse>("/versions/pdf", {
-        cwd: c, id, textCheck: "1", redact: redact === undefined ? undefined : redact ? "1" : "0",
+        cwd: c, id, revisionId, textCheck: "1", redact: redact === undefined ? undefined : redact ? "1" : "0",
       }),
-    bundleUrl: (id: string) => withQuery("/versions/bundle", { cwd: c, id }),
+    bundleUrl: (id: string, revisionId?: string) => withQuery("/versions/bundle", { cwd: c, id, revisionId }),
   };
 }
 

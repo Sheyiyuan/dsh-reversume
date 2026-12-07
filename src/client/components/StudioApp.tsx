@@ -17,12 +17,11 @@ import {
   type DraftTemplateContext,
   type ReversumeSpecialistRoleId,
 } from "../../shared/placeholders.js";
-import type { CompileReport, JDRecord, ResumeProfile, VersionMeta, VisualConfig } from "../../shared/schema.js";
+import type { JDRecord, ResumeProfile, VersionMeta, VisualConfig } from "../../shared/schema.js";
 import { parseVisualConfig, updateVisualConfig } from "../../shared/typst-blocks.js";
 import { createApi, downloadBlob, downloadFile, errorMessage } from "../api.js";
 import {
   StudioContext,
-  type ActiveDocState,
   type LayoutSplitMode,
   type StudioContextValue,
   type StudioTab,
@@ -30,6 +29,7 @@ import {
 } from "../context.js";
 import type { DshSessionRefLike } from "../dsh-bridge.js";
 import { ensureStudioStyles } from "../studio-css.js";
+import { useVersionDraft } from "../use-version-draft.js";
 import { ApplicationKanbanPane } from "./ApplicationKanbanPane.js";
 import { CopilotSidebar, type PendingDraftRequest } from "./CopilotSidebar.js";
 import { EditorPane } from "./EditorPane.js";
@@ -37,7 +37,7 @@ import { OnboardingWizard, type OnboardingCompletePayload } from "./OnboardingWi
 import { PreviewCanvas } from "./PreviewCanvas.js";
 import { VersionMatrixPane } from "./VersionMatrixPane.js";
 import { XpLibPane } from "./XpLibPane.js";
-import { Icon, Modal, ReversumeArtwork, Segmented, cx, makeId, useDebouncedEffect } from "./ui.js";
+import { Icon, Modal, ReversumeArtwork, Segmented, cx, makeId } from "./ui.js";
 
 interface Toast {
   id: number;
@@ -66,8 +66,11 @@ const RAIL_ITEMS: Array<{ id: StudioTab; shortLabel: string; title: string; icon
   { id: "kanban", shortLabel: "投递", title: "投递追踪与面试进度看板", icon: "kanban" },
 ];
 
-const COMPILE_DEBOUNCE_MS = 240;
-const AUTOSAVE_DEBOUNCE_MS = 1400;
+type VersionDestination =
+  | { kind: "select"; id: string | undefined; tabAfter?: StudioTab }
+  | { kind: "new"; name: string };
+
+type VersionDialog = { kind: "new" | "copy"; name: string };
 
 function storageKey(cwd: string | undefined) {
   return `dsh-reversume:active-version:${cwd ?? "~default"}`;
@@ -82,14 +85,18 @@ function readStored(cwd: string | undefined): string | undefined {
 }
 
 function sortVersions(list: VersionMeta[]): VersionMeta[] {
-  return [...list].sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+  return [...list].sort((a, b) => Number(!!a.readOnly) - Number(!!b.readOnly) || b.updatedAt.localeCompare(a.updatedAt));
 }
 
 /**
  * Full-height 3-column Reversume Studio Workspace:
  * Left 48px Icon Rail + Workspace Pane (`Editor / XP Lib / JD Matrix`) + Full-Height A4 Preview + Right Copilot Sidebar.
  */
-export function StudioApp({
+export function StudioApp(props: StudioAppProps) {
+  return <WorkspaceStudio key={props.cwd ?? ""} {...props} />;
+}
+
+function WorkspaceStudio({
   cwd,
   workspaceId,
   hasSession,
@@ -115,25 +122,20 @@ export function StudioApp({
   const [activeRole, setActiveRole] = useState<ReversumeSpecialistRoleId>("reversume-advisor");
   const [pendingDraftRequest, setPendingDraftRequest] = useState<PendingDraftRequest | null>(null);
 
-  /* Shared active document & compile state (drives the always-visible middle A4 preview) */
-  const [doc, setDoc] = useState<ActiveDocState | null>(null);
-  const [docLoading, setDocLoading] = useState(false);
-  const [docError, setDocError] = useState<string | undefined>();
-  const [report, setReport] = useState<CompileReport | undefined>();
-  const [lastGood, setLastGood] = useState<string[]>([]);
-  const [compiling, setCompiling] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState<"pdf" | "bundle" | null>(null);
-  const [pdfExport, setPdfExport] = useState<(PdfTextCheck & { cwd: string | undefined }) | null>(null);
+  const [pdfExport, setPdfExport] = useState<PdfTextCheck | null>(null);
+  const [versionDialog, setVersionDialog] = useState<VersionDialog | null>(null);
+  const [pendingSwitch, setPendingSwitch] = useState<VersionDestination | null>(null);
+  const [versionBusy, setVersionBusy] = useState(false);
+  const [copying, setCopying] = useState(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const toastSeq = useRef(0);
   const draftSeq = useRef(0);
-  const compiledCode = useRef<string | undefined>();
-  const compileAbort = useRef<AbortController | null>(null);
   const roleSessionsRef = useRef<Record<string, string>>({});
-  const docRef = useRef(doc);
-  docRef.current = doc;
+  const stateSequence = useRef(0);
+  const loadingSequence = useRef(0);
+  const versionAction = useRef(false);
 
   if (workspace?.profile.roleSessions) {
     for (const [k, v] of Object.entries(workspace.profile.roleSessions)) {
@@ -167,7 +169,7 @@ export function StudioApp({
     setPendingDraftRequest((curr) => (curr?.seq === seq ? null : curr));
   }, []);
 
-  const setActiveVersionId = useCallback(
+  const activateVersion = useCallback(
     (id: string | undefined) => {
       setActiveVersionIdRaw(id);
       try {
@@ -179,38 +181,6 @@ export function StudioApp({
     },
     [cwd],
   );
-
-  const reload = useCallback(async () => {
-    setLoading(true);
-    try {
-      const next = await api.state();
-      setWorkspace(next);
-      setLoadError(undefined);
-    } catch (err) {
-      setLoadError(errorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [api]);
-
-  useEffect(() => {
-    roleSessionsRef.current = {};
-    setWorkspace(undefined);
-    setDeferredWizardOpen(false);
-    setActiveVersionIdRaw(readStored(cwd));
-    void reload();
-  }, [cwd, reload]);
-
-  useEffect(() => {
-    if (!workspace) return;
-    const ids = new Set(workspace.versions.map((v) => v.id));
-    if (activeVersionId && ids.has(activeVersionId)) return;
-    const fallback =
-      (workspace.activeVersionId && ids.has(workspace.activeVersionId) ? workspace.activeVersionId : undefined) ??
-      sortVersions(workspace.versions.filter((v) => !v.isSnapshot))[0]?.id ??
-      sortVersions(workspace.versions)[0]?.id;
-    if (fallback !== activeVersionId) setActiveVersionId(fallback);
-  }, [workspace, activeVersionId, setActiveVersionId]);
 
   useLayoutEffect(() => {
     const el = rootRef.current;
@@ -225,200 +195,226 @@ export function StudioApp({
   }, []);
 
   const patchWorkspace = useCallback((patch: (prev: WorkspaceStateResponse) => WorkspaceStateResponse) => {
+    stateSequence.current += 1;
     setWorkspace((prev) => (prev ? patch(prev) : prev));
   }, []);
 
   const upsertVersionMeta = useCallback((meta: VersionMeta) => {
-    setWorkspace((prev) => {
-      if (!prev) return prev;
+    patchWorkspace((prev) => {
       const exists = prev.versions.some((v) => v.id === meta.id);
       return {
         ...prev,
         versions: exists ? prev.versions.map((v) => (v.id === meta.id ? meta : v)) : [...prev.versions, meta],
       };
     });
-  }, []);
+  }, [patchWorkspace]);
 
-  const applyReport = useCallback((r: CompileReport | undefined) => {
-    setReport(r);
-    if (r?.ok && r.svgs?.length) setLastGood(r.svgs);
-  }, []);
+  const {
+    doc, getDocument, docLoading, docError, setCode, report, shownSvgs, stale, compiling,
+    saving, dirty, draftConflict, persist, discardChanges, refreshDocument, settleCleanDraft, prepareCopySwitch,
+  } = useVersionDraft(api, workspace?.initialized ? activeVersionId : undefined, toast, upsertVersionMeta);
 
-  const persist = useCallback(
-    async (opts: { strict: boolean; silent?: boolean }) => {
-      const d = docRef.current;
-      if (!d) return false;
-      const code = d.code;
-      setSaving(true);
-      try {
-        const res = await api.saveVersion({ id: d.id, typstCode: code, strictGate: opts.strict });
-        if (res.saved) {
-          setDoc((prev) => (prev && prev.id === d.id ? { ...prev, savedCode: code, meta: res.meta } : prev));
-          upsertVersionMeta(res.meta);
-          if (!opts.silent) {
-            toast(res.compileReport.ok ? "已保存" : "已保存（当前仍有编译错误）", res.compileReport.ok ? "success" : "warn");
-          }
-          return true;
-        }
-        if (!opts.silent) toast("编译门禁未通过，未写入 .typ。请先修复编译错误。", "warn");
-        return false;
-      } catch (err) {
-        if (!opts.silent) toast(`保存失败：${errorMessage(err)}`, "error");
-        return false;
-      } finally {
-        setSaving(false);
-      }
-    },
-    [api, toast, upsertVersionMeta],
-  );
-
-  /* Load active version source & compiled SVG */
-  useEffect(() => {
-    if (!workspace?.initialized || !activeVersionId) {
-      setDoc(null);
-      setReport(undefined);
-      setLastGood([]);
-      return;
+  const reload = useCallback(async (quiet = false) => {
+    const sequence = ++stateSequence.current;
+    if (!quiet) {
+      loadingSequence.current = sequence;
+      setLoading(true);
     }
-    const ctrl = new AbortController();
-    setDocLoading(true);
-    setDocError(undefined);
-    api
-      .readVersion(activeVersionId, ctrl.signal)
-      .then((res) => {
-        compiledCode.current = res.typstCode;
-        setDoc({ id: res.meta.id, code: res.typstCode, savedCode: res.typstCode, meta: res.meta });
-        setLastGood([]);
-        applyReport(res.compileReport);
-      })
-      .catch((err) => {
-        if (!ctrl.signal.aborted) setDocError(errorMessage(err));
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) setDocLoading(false);
-      });
-    return () => {
-      ctrl.abort();
-      const d = docRef.current;
-      if (d && d.id === activeVersionId && d.code !== d.savedCode) {
-        void api.saveVersion({ id: d.id, typstCode: d.code, strictGate: false }).then(
-          (res) => res.saved && upsertVersionMeta(res.meta),
-          () => undefined,
-        );
-      }
-    };
-  }, [workspace?.initialized, activeVersionId, api, applyReport, upsertVersionMeta]);
-
-  /* Auto-refresh `/state` and `/versions/read` whenever an assistant turn or tool call settles */
-  const handleAssistantTurnSettled = useCallback(async () => {
     try {
       const next = await api.state();
+      if (sequence !== stateSequence.current) return;
       setWorkspace(next);
-      const currentDoc = docRef.current;
-      const targetId =
-        currentDoc?.id ??
-        next.activeVersionId ??
-        sortVersions(next.versions.filter((v) => !v.isSnapshot))[0]?.id;
-      if (next.initialized && targetId && (!currentDoc || currentDoc.code === currentDoc.savedCode)) {
-        const res = await api.readVersion(targetId);
-        compiledCode.current = res.typstCode;
-        setDoc({ id: res.meta.id, code: res.typstCode, savedCode: res.typstCode, meta: res.meta });
-        applyReport(res.compileReport);
+      setLoadError(undefined);
+      const active = getDocument();
+      if (active) {
+        const head = next.versions.find((version) => version.id === active.id);
+        if (head) await refreshDocument(head).catch(() => undefined);
       }
-    } catch {
-      /* ignore transient refresh failure */
+    } catch (err) {
+      if (sequence === stateSequence.current && !quiet) setLoadError(errorMessage(err));
+    } finally {
+      if (!quiet && loadingSequence.current === sequence) setLoading(false);
     }
-  }, [api, applyReport]);
+  }, [api, getDocument, refreshDocument]);
 
-  /* Debounced live Typst compile */
-  useDebouncedEffect(
-    () => {
-      const d = docRef.current;
-      if (!d || d.code === compiledCode.current) return;
-      compileAbort.current?.abort();
-      const ctrl = new AbortController();
-      compileAbort.current = ctrl;
-      const code = d.code;
-      setCompiling(true);
-      api
-        .saveVersion({ id: d.id, typstCode: code, dryRun: true }, ctrl.signal)
-        .then((res) => {
-          if (ctrl.signal.aborted) return;
-          compiledCode.current = code;
-          applyReport(res.compileReport);
-        })
-        .catch((err) => {
-          if (!ctrl.signal.aborted) toast(`预览编译请求失败：${errorMessage(err)}`, "error");
-        })
-        .finally(() => {
-          if (compileAbort.current === ctrl) {
-            setCompiling(false);
-            compileAbort.current = null;
-          }
-        });
-    },
-    [doc?.code],
-    COMPILE_DEBOUNCE_MS,
-  );
+  const refreshFromCopilot = useCallback(() => void reload(true), [reload]);
 
-  /* Debounced strict-gated autosave */
-  useDebouncedEffect(
-    () => {
-      const d = docRef.current;
-      if (!d || d.code === d.savedCode || saving) return;
-      if (compiledCode.current !== d.code || !report?.ok) return;
-      void persist({ strict: true, silent: true });
-    },
-    [doc?.code, report],
-    AUTOSAVE_DEBOUNCE_MS,
-  );
+  useEffect(() => {
+    void reload();
+  }, [reload]);
 
-  const setCode = useCallback((next: string) => {
-    setDoc((prev) => (prev ? { ...prev, code: next } : prev));
-  }, []);
+  useEffect(() => {
+    if (!workspace) return;
+    const ids = new Set(workspace.versions.map((version) => version.id));
+    if (activeVersionId && (ids.has(activeVersionId) || dirty)) return;
+    const fallback = workspace.activeVersionId ?? workspace.versions[0]?.id;
+    if (fallback !== activeVersionId) activateVersion(fallback);
+  }, [activateVersion, activeVersionId, dirty, workspace]);
 
   const config: VisualConfig = useMemo(() => parseVisualConfig(doc?.code ?? ""), [doc?.code]);
 
-  const patchConfig = useCallback(
-    (patch: Partial<VisualConfig>) => {
-      const d = docRef.current;
-      if (d) setCode(updateVisualConfig(d.code, patch));
-    },
-    [setCode],
-  );
+  const patchConfig = useCallback((patch: Partial<VisualConfig>) => {
+    const current = getDocument();
+    if (current) setCode(updateVisualConfig(current.code, patch));
+  }, [getDocument, setCode]);
 
-  const downloadPdf = useCallback(async (id: string) => {
-    const { pdfBase64, fileName, textCheck } = await api.checkedPdf(id);
+  const openNewVersion = useCallback(() => {
+    setVersionDialog({ kind: "new", name: STARTER_VERSION_META.blankName });
+  }, []);
+
+  const saveAs = useCallback(() => {
+    const current = getDocument();
+    if (current) setVersionDialog({ kind: "copy", name: `${current.meta.name}（副本）` });
+  }, [getDocument]);
+
+  const goToVersion = useCallback(async (destination: VersionDestination): Promise<VersionDestination | null> => {
+    await settleCleanDraft();
+    const current = getDocument();
+    if (current && current.code !== current.savedCode) return destination;
+
+    if (destination.kind === "select") {
+      activateVersion(destination.id);
+      if (destination.tabAfter) setTab(destination.tabAfter);
+      return null;
+    }
+    const result = await api.saveVersion({
+      id: makeId("ver"),
+      meta: { name: destination.name, versionTag: STARTER_VERSION_META.versionTag },
+    });
+    upsertVersionMeta(result.meta);
+    toast("已新建空白简历", "success");
+    const latest = getDocument();
+    if (latest && latest.code !== latest.savedCode) {
+      return { kind: "select", id: result.meta.id, tabAfter: "editor" };
+    }
+    activateVersion(result.meta.id);
+    setTab("editor");
+    return null;
+  }, [activateVersion, api, getDocument, settleCleanDraft, toast, upsertVersionMeta]);
+
+  const requestDestination = useCallback((destination: VersionDestination) => {
+    if (versionAction.current || saving) return;
+    const current = getDocument();
+    if (destination.kind === "select" && destination.id === activeVersionId) {
+      if (destination.tabAfter) setTab(destination.tabAfter);
+      return;
+    }
+    if (current && current.code !== current.savedCode) {
+      setPendingSwitch(destination);
+      return;
+    }
+    versionAction.current = true;
+    setVersionBusy(true);
+    void goToVersion(destination)
+      .then(setPendingSwitch)
+      .catch((err) => toast(`打开版本失败：${errorMessage(err)}`, "error"))
+      .finally(() => {
+        versionAction.current = false;
+        setVersionBusy(false);
+      });
+  }, [activeVersionId, getDocument, goToVersion, saving, toast]);
+
+  const setActiveVersionId = useCallback((id: string | undefined, tabAfter?: StudioTab) => {
+    requestDestination({ kind: "select", id, tabAfter });
+  }, [requestDestination]);
+
+  const finishSwitch = async (save: boolean) => {
+    if (!pendingSwitch || versionAction.current) return;
+    const current = getDocument();
+    versionAction.current = true;
+    setVersionBusy(true);
+    try {
+      if (current && current.code !== current.savedCode) {
+        const ready = save ? await persist({ strict: false }) : await discardChanges(current.id);
+        if (!ready) return;
+      }
+      setPendingSwitch(await goToVersion(pendingSwitch));
+    } catch (err) {
+      toast(`打开版本失败：${errorMessage(err)}`, "error");
+    } finally {
+      versionAction.current = false;
+      setVersionBusy(false);
+    }
+  };
+
+  const submitVersionDialog = async () => {
+    const dialog = versionDialog;
+    const name = dialog?.name.trim();
+    if (!dialog || !name || versionAction.current || saving) return;
+    if (dialog.kind === "new") {
+      setVersionDialog(null);
+      requestDestination({ kind: "new", name });
+      return;
+    }
+    const current = getDocument();
+    if (!current) return;
+    versionAction.current = true;
+    setVersionBusy(true);
+    setCopying(true);
+    setVersionDialog(null);
+    try {
+      const { meta } = await api.saveVersion({
+        id: makeId("ver"),
+        typstCode: current.code,
+        cloneFromId: current.id,
+        cloneFromRevisionId: current.meta.revisionId,
+        meta: {
+          name,
+          versionTag: STARTER_VERSION_META.versionTag,
+          ...(current.meta.jdId && !current.meta.readOnly ? { jdId: current.meta.jdId } : {}),
+        },
+      });
+      upsertVersionMeta(meta);
+      const ready = await prepareCopySwitch(current).catch(() => false);
+      if (!ready || getDocument() !== current) {
+        toast("已另存为新版本，编辑器仍打开原稿。", "info");
+        return;
+      }
+      activateVersion(meta.id);
+      setTab("editor");
+      toast("已另存为新版本", "success");
+    } catch (err) {
+      toast(`另存为失败：${errorMessage(err)}`, "error");
+    } finally {
+      versionAction.current = false;
+      setVersionBusy(false);
+      setCopying(false);
+    }
+  };
+
+  const downloadPdf = useCallback(async (id: string, revisionId?: string) => {
+    if (!revisionId) throw new Error("该版本没有可导出的修订。");
+    const { pdfBase64, fileName, textCheck } = await api.checkedPdf(id, undefined, revisionId);
     const bytes = Uint8Array.from(atob(pdfBase64), (char) => char.charCodeAt(0));
     downloadBlob(new Blob([bytes], { type: "application/pdf" }), fileName);
-    setPdfExport({ ...textCheck, cwd });
-  }, [api, cwd]);
+    setPdfExport(textCheck);
+  }, [api]);
 
-  const exportFile = useCallback(
-    async (kind: "pdf" | "bundle") => {
-      const d = docRef.current;
-      if (!d) return;
-      setExporting(kind);
-      try {
-        if (d.code !== d.savedCode) {
-          const ok = await persist({ strict: true, silent: true });
-          if (!ok) toast("当前修改未通过编译，导出的是上次保存的版本", "warn");
-        }
-        const base = `${d.meta.name}-${d.meta.versionTag}`.replace(/[\\/:*?"<>|\s]+/g, "_");
-        if (kind === "pdf") {
-          await downloadPdf(d.id);
-        } else {
-          await downloadFile(api.bundleUrl(d.id), `${base}-typst.zip`);
-          toast(".typ 工程包已导出（含 style.typ / 字体）", "success");
-        }
-      } catch (err) {
-        toast(`导出失败：${errorMessage(err)}`, "error");
-      } finally {
-        setExporting(null);
+  const exportFile = useCallback(async (kind: "pdf" | "bundle") => {
+    const current = getDocument();
+    if (!current || current.meta.draftOnly || current.code !== current.savedCode) {
+      toast("请先保存当前草稿，再导出这份修订。", "warn");
+      return;
+    }
+    const { id, meta } = current;
+    if (!meta.revisionId) {
+      toast("该版本没有可导出的修订。", "warn");
+      return;
+    }
+    setExporting(kind);
+    try {
+      if (kind === "pdf") {
+        await downloadPdf(id, meta.revisionId);
+      } else {
+        await downloadFile(api.bundleUrl(id, meta.revisionId), `${id}-typst.zip`);
+        toast("已导出该修订的 Typst 源码包", "success");
       }
-    },
-    [api, downloadPdf, persist, toast],
-  );
+    } catch (err) {
+      toast(`导出失败：${errorMessage(err)}`, "error");
+    } finally {
+      setExporting(null);
+    }
+  }, [api, downloadPdf, getDocument, toast]);
 
   const versions = useMemo(() => sortVersions(workspace?.versions ?? []), [workspace?.versions]);
 
@@ -431,10 +427,6 @@ export function StudioApp({
     }
     return workspace.jds[0];
   }, [workspace?.jds, doc?.meta.jdId]);
-
-  const stale = !!report && !report.ok && lastGood.length > 0;
-  const shownSvgs = useMemo(() => (report?.ok ? report.svgs ?? [] : lastGood), [report, lastGood]);
-  const dirty = !!doc && doc.code !== doc.savedCode;
 
   const draftContext: DraftTemplateContext = useMemo(
     () => ({
@@ -483,8 +475,10 @@ export function StudioApp({
       compiling,
       saving,
       dirty,
+      draftConflict,
       exporting,
       persist,
+      saveAs,
       exportFile,
       layoutMode,
       setLayoutMode,
@@ -514,8 +508,10 @@ export function StudioApp({
       compiling,
       saving,
       dirty,
+      draftConflict,
       exporting,
       persist,
+      saveAs,
       exportFile,
       layoutMode,
     ],
@@ -543,24 +539,19 @@ export function StudioApp({
           },
           initialJd,
         });
+        stateSequence.current += 1;
         setWorkspace(next);
         setDeferredWizardOpen(false);
         const targetVerId =
           next.activeVersionId ??
           sortVersions(next.versions.filter((v) => !v.isSnapshot))[0]?.id ??
           next.versions[0]?.id;
-        if (targetVerId) {
-          setActiveVersionId(targetVerId);
-          // Force reload version source if starter `.typ` was re-seeded with candidate profile
-          const verRes = await api.readVersion(targetVerId);
-          compiledCode.current = verRes.typstCode;
-          setDoc({
-            id: verRes.meta.id,
-            code: verRes.typstCode,
-            savedCode: verRes.typstCode,
-            meta: verRes.meta,
-          });
-          applyReport(verRes.compileReport);
+        const current = getDocument();
+        if (current) {
+          const head = next.versions.find((version) => version.id === current.id);
+          if (head) void refreshDocument(head).catch(() => undefined);
+        } else if (targetVerId) {
+          activateVersion(targetVerId);
         }
 
         const createdJd =
@@ -584,7 +575,7 @@ export function StudioApp({
         setInitBusy(false);
       }
     },
-    [api, applyReport, openCopilotWithDraft, setActiveVersionId, toast, workspace?.profile.roleSessions],
+    [activateVersion, api, getDocument, openCopilotWithDraft, refreshDocument, toast, workspace?.profile.roleSessions],
   );
 
   const handleOnboardingDefer = useCallback(
@@ -604,6 +595,7 @@ export function StudioApp({
             ...(Object.keys(mergedRoleSessions).length > 0 ? { roleSessions: mergedRoleSessions } : {}),
           },
         });
+        stateSequence.current += 1;
         setWorkspace(next);
         setDeferredWizardOpen(false);
         const targetVerId =
@@ -611,7 +603,7 @@ export function StudioApp({
           sortVersions(next.versions.filter((v) => !v.isSnapshot))[0]?.id ??
           next.versions[0]?.id;
         if (targetVerId) {
-          setActiveVersionId(targetVerId);
+          activateVersion(targetVerId);
         }
         const exploreDraft = buildUndecidedCareerExploreDraft({
           profile: next.profile,
@@ -626,7 +618,7 @@ export function StudioApp({
         setInitBusy(false);
       }
     },
-    [api, openCopilotWithDraft, setActiveVersionId, toast, workspace?.profile.roleSessions],
+    [activateVersion, api, openCopilotWithDraft, toast, workspace?.profile.roleSessions],
   );
 
   const handlePersistRoleSession = useCallback(
@@ -646,27 +638,13 @@ export function StudioApp({
     [api, workspace?.initialized],
   );
 
-  const createBlankVersion = async () => {
-    const id = makeId("ver");
-    try {
-      const res = await api.saveVersion({
-        id,
-        meta: { name: STARTER_VERSION_META.blankName, versionTag: STARTER_VERSION_META.versionTag },
-      });
-      upsertVersionMeta(res.meta);
-      setActiveVersionId(res.meta.id);
-      setTab("editor");
-      toast("已创建 v0.1 起步版本", "success");
-    } catch (err) {
-      toast(errorMessage(err), "error");
-    }
-  };
-
   const onRootKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
       e.preventDefault();
       e.stopPropagation();
-      void persist({ strict: false });
+      if (pendingSwitch || versionDialog || versionAction.current) return;
+      if (e.shiftKey) saveAs();
+      else void persist({ strict: false });
     }
   };
 
@@ -774,7 +752,7 @@ export function StudioApp({
             );
           })}
           <div className="rvs-spacer" />
-          {doc && (
+          {doc && !doc.meta.readOnly && !doc.meta.isSnapshot && (
             <button
               type="button"
               className={cx("rvs-rail-btn", config.redactMode && "is-active")}
@@ -791,17 +769,17 @@ export function StudioApp({
         {showWork && (
           <div className={cx("rvs-work-col", !showPreview && "is-solo")} data-reversume-work-pane="">
             <div style={{ display: tab === "editor" ? "contents" : "none" }}>
-              <EditorPane onCreateVersion={createBlankVersion} />
+              <EditorPane onCreateVersion={openNewVersion} copying={copying} />
             </div>
             {tab === "xplib" && <XpLibPane />}
             {tab === "matrix" && (
               <VersionMatrixPane
-                onCreateVersion={createBlankVersion}
+                onCreateVersion={openNewVersion}
                 onDownloadPdf={downloadPdf}
                 twoColumn={workPaneWidth >= 760}
               />
             )}
-            {tab === "kanban" && <ApplicationKanbanPane />}
+            {tab === "kanban" && <ApplicationKanbanPane onDownloadPdf={downloadPdf} />}
           </div>
         )}
 
@@ -816,7 +794,7 @@ export function StudioApp({
               versionMeta={doc?.meta}
               emptyHint={
                 !activeVersionId
-                  ? "左侧新建一份 v0.1 简历后，此处将全高实时展示 A4 纸张成稿。"
+                  ? "新建或打开一份简历后，此处会显示 A4 预览。"
                   : report && !report.ok
                     ? "当前源码未通过编译，修复诊断中的错误后即可恢复实时预览。"
                     : undefined
@@ -860,6 +838,7 @@ export function StudioApp({
 
           {!showOnboarding && workspace?.initialized && versions.length > 0 && (
             <select
+              disabled={versionBusy || saving}
               className="rvs-select rvs-header-ver-select"
               value={activeVersionId ?? ""}
               aria-label="当前简历版本"
@@ -868,10 +847,16 @@ export function StudioApp({
               {versions.map((v) => (
                 <option key={v.id} value={v.id}>
                   {v.versionTag} · {v.name}
-                  {v.isSnapshot ? "（快照）" : ""}
+                  {v.isSnapshot ? "（快照）" : v.readOnly ? "（只读）" : v.draftOnly ? "（草稿）" : ""}
                 </option>
               ))}
             </select>
+          )}
+
+          {!showOnboarding && workspace?.initialized && (
+            <button type="button" className="rvs-btn rvs-btn-sm" onClick={openNewVersion} disabled={versionBusy || saving}>
+              <Icon name="plus" size={12} /> 新建
+            </button>
           )}
 
           <button
@@ -948,13 +933,59 @@ export function StudioApp({
               draftContext={draftContext}
               onCollapse={() => setCopilotOpen(false)}
               onPersistRoleSession={handlePersistRoleSession}
-              onAssistantTurnSettled={() => void handleAssistantTurnSettled()}
+              onAssistantTurnSettled={refreshFromCopilot}
               renderNativeConversation={renderNativeConversation}
             />
           )}
         </div>
 
-        {pdfExport && pdfExport.cwd === cwd && (
+        {pendingSwitch && (
+          <Modal
+            title="保存当前草稿？"
+            subtitle={doc?.meta.name}
+            onClose={() => { if (!versionAction.current) setPendingSwitch(null); }}
+            footer={
+              <>
+                <button type="button" className="rvs-btn" disabled={versionBusy} onClick={() => setPendingSwitch(null)}>取消</button>
+                <button type="button" className="rvs-btn" disabled={versionBusy} onClick={() => void finishSwitch(false)}>丢弃并切换</button>
+                <button type="button" className="rvs-btn rvs-btn-primary" disabled={versionBusy || draftConflict} onClick={() => void finishSwitch(true)}>保存并切换</button>
+              </>
+            }
+          >
+            <p>{draftConflict ? "当前版本或草稿已被其他会话修改。取消后可将当前内容另存为新版本。" : "切换前，请选择是否将修改保存到当前版本。"}</p>
+          </Modal>
+        )}
+
+        {versionDialog && (
+          <Modal
+            title={versionDialog.kind === "new" ? "新建空白简历" : "另存为新版本"}
+            onClose={() => { if (!versionAction.current) setVersionDialog(null); }}
+            footer={
+              <>
+                <button type="button" className="rvs-btn" disabled={versionBusy} onClick={() => setVersionDialog(null)}>取消</button>
+                <button type="submit" form="rvs-version-name-form" className="rvs-btn rvs-btn-primary" disabled={versionBusy || !versionDialog.name.trim()}>
+                  {versionDialog.kind === "new" ? "新建" : "另存为"}
+                </button>
+              </>
+            }
+          >
+            <form id="rvs-version-name-form" onSubmit={(event) => { event.preventDefault(); void submitVersionDialog(); }}>
+              <label className="rvs-field">
+                <span className="rvs-label">版本名称</span>
+                <input
+                  autoFocus
+                  className="rvs-input"
+                  value={versionDialog.name}
+                  onChange={(event) => setVersionDialog({ ...versionDialog, name: event.currentTarget.value })}
+                  maxLength={120}
+                  required
+                />
+              </label>
+            </form>
+          </Modal>
+        )}
+
+        {pdfExport && (
           <Modal
             title="PDF 文本自检"
             subtitle={pdfExport.redacted ? "已导出脱敏 PDF。以下是本地提取结果。" : "已导出 PDF。以下是本地提取结果。"}

@@ -4,6 +4,7 @@ import {
   CompileTelemetrySchema,
   TypstDiagnosticSchema,
   evaluateLayoutVerdict,
+  hasSubmittedApplication,
   normalizeResumeSection,
   type ApplicationStatus,
   type BulletRecord,
@@ -19,6 +20,8 @@ import type {
   ReversumeHostServices,
   WorkspaceStoreContract,
 } from '../shared/api-types.js';
+import { ReadOnlyVersionError, VersionConflictError } from './store.js';
+import { compileSubmissionRevision, startsSubmission } from './version-output.js';
 
 export interface ContentTextBlock {
   readonly type: 'text';
@@ -1027,14 +1030,23 @@ export function createReversumeToolDefinitions(
   const writeTypstTool: DshToolDefinition = {
     name: 'reversume_write_typst',
     description:
-      'Compile and save a one-page Typst resume. Compilation and layout failures preserve the existing version and return diagnostics or layout telemetry. A valid one-page document can be saved outside the 85%–95% recommended fill range. Use dryRun to measure layout, including overflow, without saving.',
+      'Compile a one-page Typst resume and stage it as an editable draft. Use action="read_draft" before editing, and action="read_revision" with id and revisionId to read the exact saved source for a submitted application. Compilation and layout failures preserve the draft and committed revisions. Use publish=true only when the user explicitly asks you to save a revision, or dryRun=true to measure layout without writing.',
     parameters: {
       type: 'object',
-      required: ['id', 'typstCode'],
+      required: ['id'],
       properties: {
+        action: {
+          type: 'string',
+          enum: ['write', 'read_draft', 'read_revision'],
+          description: 'Defaults to write. Use read_draft for the current editor source, or read_revision for one exact saved revision.',
+        },
         id: {
           type: 'string',
           description: 'Version identifier / filename stem (e.g. "v0.1-data-analyst" or "v0.2-retro").',
+        },
+        revisionId: {
+          type: 'string',
+          description: 'Required for read_revision. The specific saved revision ID, such as the revisionId recorded on an application.',
         },
         typstCode: {
           type: 'string',
@@ -1057,9 +1069,25 @@ export function createReversumeToolDefinitions(
           type: 'string',
           description: 'Optional previous version ID when evolving e.g. v0.1 -> v0.2 after interview retro.',
         },
+        parentRevisionId: {
+          type: 'string',
+          description: 'Optional saved revision of parentId that this version derives from.',
+        },
         notes: {
           type: 'string',
           description: 'Optional tailoring summary or 10-minute interview retro notes.',
+        },
+        sourceRevisionId: {
+          type: 'string',
+          description: 'Revision ID returned by read_draft, to detect concurrent changes to the saved resume.',
+        },
+        expectedDraftToken: {
+          type: 'string',
+          description: 'Token returned by read_draft. Include it when replacing or publishing an existing draft. Omit this field when no draft exists.',
+        },
+        publish: {
+          type: 'boolean',
+          description: 'Save the compiled source as a new revision only when the user explicitly requests that action.',
         },
         dryRun: {
           type: 'boolean',
@@ -1075,6 +1103,15 @@ export function createReversumeToolDefinitions(
       schema: OPEN_JSON_OBJECT_SCHEMA,
       render: (_args, value) => {
         const v = asRecord(value);
+        if (v.action === 'read_revision') {
+          return renderTextAndJson(v.ok === true ? '已读取指定的简历修订。' : String(v.message ?? '无法读取该修订。'), value);
+        }
+        if (v.action === 'read_draft') {
+          return renderTextAndJson(
+            v.ok !== true ? String(v.message ?? '无法读取草稿。') : v.draft ? '已读取当前草稿。' : '已读取当前修订，尚无草稿。',
+            value,
+          );
+        }
         if (v.ok !== true) {
           const message = typeof v.message === 'string' ? v.message : 'Typst 简历未写入。';
           const formatted = typeof v.formattedDiagnostics === 'string' ? `\n${v.formattedDiagnostics}` : '';
@@ -1088,7 +1125,11 @@ export function createReversumeToolDefinitions(
           typeof v.protectedPoolWarning === 'string' && v.protectedPoolWarning.length > 0
             ? `\n${v.protectedPoolWarning}`
             : '';
-        const status = v.saved === true ? 'Typst 编译通过并落盘' : 'Typst 编译通过，预览未写入文件';
+        const status = v.saved === true
+          ? 'Typst 编译通过并保存为修订'
+          : v.staged === true
+            ? 'Typst 编译通过并暂存为草稿，等待保存为修订'
+            : 'Typst 编译通过，预览未写入文件';
         return renderTextAndJson(`[编译通过] ${status}：${verdictText}${poolWarn}`, value);
       },
     },
@@ -1098,20 +1139,66 @@ export function createReversumeToolDefinitions(
       const store = resolveStore(ctx, services, args, exec);
 
       const rawId = asTrimmedString(args.id);
-      const typstCode = typeof args.typstCode === 'string' ? args.typstCode : '';
       if (!rawId) {
         throw new Error('reversume_write_typst requires a non-empty version "id".');
       }
-      const cleanId = rawId.replace(/\.typ$/iu, '').replace(/[^a-zA-Z0-9._-\u4e00-\u9fa5]/gu, '-');
+      if (args.action === 'read_revision') {
+        const revisionId = asTrimmedString(args.revisionId);
+        if (!revisionId) {
+          throw new Error('reversume_write_typst action "read_revision" requires "revisionId".');
+        }
+        const revision = store.readVersion(rawId, revisionId);
+        return revision && !revision.meta.draftOnly
+          ? { ok: true, action: 'read_revision', revisionId, ...revision }
+          : { ok: false, action: 'read_revision', revisionId, message: '找不到该版本的指定修订。' };
+      }
+
+      const normalizedId = rawId.replace(/\.typ$/iu, '').replace(/[^a-zA-Z0-9._-\u4e00-\u9fa5]/gu, '-');
+      const existingVersion = store.readVersion(rawId) ?? (normalizedId !== rawId ? store.readVersion(normalizedId) : undefined);
+      const cleanId = existingVersion?.meta.id ?? normalizedId;
+      if (args.action === 'read_draft') {
+        if (!existingVersion) {
+          return { ok: false, action: 'read_draft', message: '找不到该简历版本。' };
+        }
+        const draft = store.getDraft(cleanId) ?? null;
+        return {
+          ok: true,
+          action: 'read_draft',
+          meta: existingVersion.meta,
+          sourceRevisionId: draft?.sourceRevisionId ?? existingVersion.meta.revisionId,
+          draft,
+          typstCode: draft?.typstCode ?? existingVersion.typstCode,
+        };
+      }
+      if (args.action !== undefined && args.action !== 'write') {
+        throw new Error('reversume_write_typst action must be "write", "read_draft", or "read_revision".');
+      }
+      const typstCode = typeof args.typstCode === 'string' ? args.typstCode : '';
       if (!typstCode.trim()) {
         throw new Error('reversume_write_typst requires non-empty "typstCode".');
       }
 
-      const existingVersion = store.readVersion(cleanId);
       const versionTag = inferVersionTag(
         cleanId,
         asTrimmedString(args.versionTag) ?? existingVersion?.meta.versionTag,
       );
+      const versionIdentity = { id: cleanId, versionTag };
+      const rejected = {
+        ...versionIdentity,
+        ok: false,
+        saved: false,
+        preservedExistingFile: existingVersion !== undefined,
+      };
+      const dryRun = args.dryRun === true;
+      if (!dryRun && existingVersion?.meta.readOnly) {
+        return {
+          ...rejected,
+          errorCode: 'TYPST_READ_ONLY_VERSION',
+          message: '这是只读版本。请选用可编辑版本，或先另存为新版本。',
+        };
+      }
+      const sourceRevisionId = asTrimmedString(args.sourceRevisionId) ?? existingVersion?.meta.revisionId;
+      const expectedDraftToken = asTrimmedString(args.expectedDraftToken) ?? null;
       const jdId = asTrimmedString(args.jdId) ?? existingVersion?.meta.jdId;
       const linkedJd =
         jdId !== undefined
@@ -1130,14 +1217,6 @@ export function createReversumeToolDefinitions(
       exec?.signal?.throwIfAborted();
       const diagnostics = mergeDiagnostics(preCheckErrors, report.diagnostics ?? [])
         .map((diagnostic) => TypstDiagnosticSchema.parse(diagnostic));
-      const versionIdentity = { id: cleanId, versionTag };
-      const rejected = {
-        ...versionIdentity,
-        ok: false,
-        saved: false,
-        preservedExistingFile: existingVersion !== undefined,
-      };
-
       if (!report.ok || diagnostics.some((d) => d.severity === 'error')) {
         return {
           ...rejected,
@@ -1168,7 +1247,7 @@ export function createReversumeToolDefinitions(
       }
       const telemetry = measured.data;
 
-      const existingVersions = store.listVersions();
+      const existingVersions = store.listVersions().filter((version) => !version.readOnly && !version.isSnapshot);
       const totalVersionsAfter = existingVersions.some((v) => v.id === cleanId)
         ? existingVersions.length
         : existingVersions.length + 1;
@@ -1198,42 +1277,89 @@ export function createReversumeToolDefinitions(
         diagnostics,
       };
 
-      const dryRun = args.dryRun === true;
       if (!dryRun && verdict.kind === 'overflow') {
         return {
           ...rejected,
           ...layout,
           errorCode: 'TYPST_LAYOUT_GATE_REJECTED',
-          message: `简历超出一页，未写入文件。${verdict.summaryZh}`,
+          message: `简历超出一页，未更新草稿或修订。${verdict.summaryZh}`,
         };
       }
 
-      let savedMeta = existingVersion?.meta;
-      if (!dryRun) {
-        store.ensureInitialized({ seedStarter: false });
-        const parentId = asTrimmedString(args.parentId) ?? existingVersion?.meta.parentId;
-        const notes = asTrimmedString(args.notes) ?? existingVersion?.meta.notes;
-        const name =
-          asTrimmedString(args.name) ??
-          existingVersion?.meta.name ??
-          (linkedJd ? `${linkedJd.title} (${versionTag.toUpperCase()})` : `${cleanId}`);
-        savedMeta = store.saveVersion(cleanId, typstCode, {
-          name,
-          versionTag,
-          ...(linkedJd?.id !== undefined ? { jdId: linkedJd.id } : jdId !== undefined ? { jdId } : {}),
-          ...(parentId !== undefined ? { parentId } : {}),
-          ...(notes !== undefined ? { notes } : {}),
-          lastCompile: telemetry,
-        });
+      const accepted = { ...versionIdentity, ...layout, ok: true };
+      if (dryRun) {
+        return { ...accepted, saved: false, meta: existingVersion?.meta };
       }
 
-      return {
-        ...versionIdentity,
-        ...layout,
-        ok: true,
-        saved: !dryRun,
-        ...(savedMeta !== undefined ? { meta: savedMeta } : {}),
+      const suppliedParentId = asTrimmedString(args.parentId);
+      const parentId = suppliedParentId ?? existingVersion?.meta.parentId;
+      const parentRevisionId = asTrimmedString(args.parentRevisionId);
+      if (parentRevisionId !== undefined && (!parentId || !store.readVersion(parentId, parentRevisionId))) {
+        throw new Error('找不到新版本所基于的简历修订。');
+      }
+      const notes = asTrimmedString(args.notes) ?? existingVersion?.meta.notes;
+      const name =
+        asTrimmedString(args.name) ??
+        existingVersion?.meta.name ??
+        (linkedJd ? `${linkedJd.title} (${versionTag.toUpperCase()})` : cleanId);
+      const metaPatch = {
+        name,
+        versionTag,
+        ...(linkedJd?.id !== undefined ? { jdId: linkedJd.id } : jdId !== undefined ? { jdId } : {}),
+        ...(parentId !== undefined ? { parentId } : {}),
+        ...(parentRevisionId !== undefined || (suppliedParentId && suppliedParentId !== existingVersion?.meta.parentId)
+          ? { parentRevisionId }
+          : {}),
+        ...(notes !== undefined ? { notes } : {}),
       };
+      try {
+        if (!existingVersion && (sourceRevisionId || store.readVersion(cleanId))) {
+          throw new VersionConflictError('版本在编译期间发生变化，请重新读取再试。');
+        }
+        if (existingVersion && sourceRevisionId !== store.readVersion(cleanId)?.meta.revisionId) {
+          throw new VersionConflictError('当前版本已有新修订，请重新读取后编辑。');
+        }
+        if (args.publish === true) {
+          const meta = store.saveVersion(cleanId, typstCode, {
+            ...metaPatch,
+            ...(existingVersion?.meta.draftOnly ? { draftOnly: undefined } : {}),
+            lastCompile: telemetry,
+          }, {
+            sourceRevisionId,
+            expectedDraftToken,
+          });
+          return { ...accepted, saved: true, meta };
+        }
+
+        const base = existingVersion?.meta ?? store.saveVersion(cleanId, store.loadBlankTypst(), {
+          ...metaPatch,
+          draftOnly: true,
+        }, {
+          expectedDraftToken,
+        });
+        const revisionId = sourceRevisionId ?? base.revisionId;
+        if (!revisionId) {
+          throw new Error('缺少草稿基于的修订 ID，无法暂存。');
+        }
+        const draft = store.saveDraft(cleanId, revisionId, typstCode, expectedDraftToken);
+        return {
+          ...accepted,
+          saved: false,
+          staged: true,
+          meta: base,
+          sourceRevisionId: draft.sourceRevisionId,
+          draftToken: draft.token,
+        };
+      } catch (err) {
+        if (err instanceof VersionConflictError || err instanceof ReadOnlyVersionError) {
+          return {
+            ...rejected,
+            errorCode: 'TYPST_DRAFT_CONFLICT',
+            message: `${err.message} 请先用 read_draft 读取最新源码，再继续修改。`,
+          };
+        }
+        throw err;
+      }
     },
   };
 
@@ -1275,7 +1401,11 @@ export function createReversumeToolDefinitions(
         },
         versionId: {
           type: 'string',
-          description: 'Optional resume version ID used for this application.',
+          description: 'Resume version ID used for this application. Required when starting a submission unless already linked.',
+        },
+        revisionId: {
+          type: 'string',
+          description: 'Specific committed revision used to submit. If omitted on first submission, pins the currently bound or latest saved revision.',
         },
         versionTag: {
           type: 'string',
@@ -1369,7 +1499,7 @@ export function createReversumeToolDefinitions(
           byStatus[app.status] = (byStatus[app.status] ?? 0) + 1;
           byPool[app.pool] = (byPool[app.pool] ?? 0) + 1;
         }
-        const appliedCount = apps.filter((a) => a.status !== 'planned').length;
+        const appliedCount = apps.filter((app) => hasSubmittedApplication(app.status, app)).length;
         const interviewCount = byStatus.interviewing + byStatus.offer;
         const offerCount = byStatus.offer;
         return {
@@ -1421,6 +1551,7 @@ export function createReversumeToolDefinitions(
         const status = parseStatus(args.status);
         const jdId = asTrimmedString(args.jdId);
         const versionId = asTrimmedString(args.versionId);
+        const revisionId = asTrimmedString(args.revisionId);
         const versionTag = asTrimmedString(args.versionTag);
         const channel = asTrimmedString(args.channel);
         const appliedAt = asTrimmedString(args.appliedAt);
@@ -1428,6 +1559,16 @@ export function createReversumeToolDefinitions(
         const nextInterviewAt = asTrimmedString(args.nextInterviewAt);
         const notes = asTrimmedString(args.notes);
 
+        const markAppliedNow = args.markAppliedNow === true;
+        const binding = startsSubmission(existing, status, markAppliedNow, { appliedAt })
+          ? await compileSubmissionRevision(
+              services.typstEngine,
+              store,
+              versionId ?? existing?.versionId,
+              revisionId ?? (versionId === undefined || versionId === existing?.versionId ? existing?.revisionId : undefined),
+            )
+          : undefined;
+        exec?.signal?.throwIfAborted();
         const saved = store.saveApplication(
           {
             ...(id !== undefined ? { id } : {}),
@@ -1436,6 +1577,7 @@ export function createReversumeToolDefinitions(
             roleTitle,
             pool,
             ...(versionId !== undefined ? { versionId } : {}),
+            ...(revisionId !== undefined ? { revisionId } : {}),
             ...(versionTag !== undefined ? { versionTag } : {}),
             ...(channel !== undefined ? { channel } : {}),
             ...(status !== undefined ? { status } : {}),
@@ -1443,8 +1585,9 @@ export function createReversumeToolDefinitions(
             ...(interviewStage !== undefined ? { interviewStage } : {}),
             ...(nextInterviewAt !== undefined ? { nextInterviewAt } : {}),
             ...(notes !== undefined ? { notes } : {}),
+            ...binding,
           },
-          { markAppliedNow: args.markAppliedNow === true },
+          { markAppliedNow },
         );
         const applications = store.listApplications();
         return {
@@ -1462,14 +1605,21 @@ export function createReversumeToolDefinitions(
           throw new Error('reversume_application_manage(action="advance") requires "id".');
         }
         const status = parseStatus(args.status);
+        const revisionId = asTrimmedString(args.revisionId);
         const interviewStage = asTrimmedString(args.interviewStage);
         const nextInterviewAt = asTrimmedString(args.nextInterviewAt);
         const note = asTrimmedString(args.note);
         const at = asTrimmedString(args.at);
 
+        const existing = store.getApplication(id);
+        const binding = existing && startsSubmission(existing, status)
+          ? await compileSubmissionRevision(services.typstEngine, store, existing.versionId, revisionId ?? existing.revisionId)
+          : undefined;
+        exec?.signal?.throwIfAborted();
         const updated = store.advanceApplication({
           id,
           ...(status !== undefined ? { status } : {}),
+          ...(binding?.revisionId !== undefined ? { revisionId: binding.revisionId } : revisionId !== undefined ? { revisionId } : {}),
           ...(interviewStage !== undefined ? { interviewStage } : {}),
           ...(nextInterviewAt !== undefined ? { nextInterviewAt } : {}),
           ...(note !== undefined ? { note } : {}),

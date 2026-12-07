@@ -6,6 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import http from "node:http";
 import { execFileSync } from "node:child_process";
+import { Readable } from "node:stream";
 import { unzipSync } from "fflate";
 import * as esbuild from "esbuild";
 import { extractText } from "unpdf";
@@ -13,6 +14,7 @@ import { extractText } from "unpdf";
 import {
   createReversumeServices,
   registerReversumeRoutes,
+  registerReversumeTools,
   PACKAGE_ROOT,
 } from "../lib/index.js";
 
@@ -379,8 +381,11 @@ test("HTTP API routes (/dsh-reversume/api/*) end-to-end lifecycle", async () => 
     assert.equal(initRes.status, 200);
     const initJson = await initRes.json();
     assert.equal(initJson.ok, true);
-    assert.equal(initJson.versions.length, 1);
-    const starterId = initJson.versions[0].id;
+    assert.equal(initJson.versions.length, 2);
+    const starterId = initJson.activeVersionId;
+    const example = initJson.versions.find((version) => version.readOnly);
+    assert.ok(starterId && example?.revisionId);
+    assert.notEqual(starterId, example.id);
 
     // 2. GET /state
     const stateRes = await fetch(`${base}/state?cwd=${encodeURIComponent(tmpWs)}`);
@@ -430,7 +435,7 @@ test("HTTP API routes (/dsh-reversume/api/*) end-to-end lifecycle", async () => 
     );
     const readJson = await readRes.json();
     assert.equal(readJson.ok, true);
-    assert.ok(readJson.blocks.some((b) => b.kind === "cventry"));
+    assert.equal(readJson.blocks.some((b) => b.kind === "cventry"), false);
     assert.equal(readJson.compileReport.pageCount, 1);
 
     // 6. GET /versions/pdf & GET /versions/bundle
@@ -442,8 +447,11 @@ test("HTTP API routes (/dsh-reversume/api/*) end-to-end lifecycle", async () => 
     assert.equal(pdfBuf.subarray(0, 5).toString("latin1"), "%PDF-");
 
     const { STARTER_PERSONA } = await loadSharedPlaceholders();
+    const examplePdfUrl = `${base}/versions/pdf?${new URLSearchParams({
+      cwd: tmpWs, id: example.id, revisionId: example.revisionId,
+    })}`;
     for (const redact of [false, true]) {
-      const checkRes = await fetch(`${pdfUrl}&textCheck=1&redact=${redact ? "1" : "0"}`);
+      const checkRes = await fetch(`${examplePdfUrl}&textCheck=1&redact=${redact ? "1" : "0"}`);
       assert.equal(checkRes.status, 200);
       assert.equal(checkRes.headers.get("cache-control"), "no-store");
       assert.equal(checkRes.headers.get("access-control-allow-origin"), null);
@@ -467,6 +475,159 @@ test("HTTP API routes (/dsh-reversume/api/*) end-to-end lifecycle", async () => 
     const zipBuf = new Uint8Array(await bundleRes.arrayBuffer());
     const unzipped = unzipSync(zipBuf);
     assert.ok(`${starterId}.typ` in unzipped);
+
+    // Revisions used for exports and applications remain independent of the draft and later saves.
+    const post = (route, body) => fetch(`${base}${route}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cwd: tmpWs, ...body }),
+    });
+    const versionUrl = (route, id, revisionId) => {
+      const query = new URLSearchParams({ cwd: tmpWs, id });
+      if (revisionId !== undefined) query.set("revisionId", revisionId);
+      return `${base}${route}?${query}`;
+    };
+    const revisionVersionId = "revision-test";
+    const committedSource = "Original saved resume";
+    const firstRevision = (await (await post("/versions/save", {
+      id: revisionVersionId, typstCode: committedSource,
+    })).json()).meta.revisionId;
+    assert.ok(firstRevision);
+    const draftSource = "New draft\n#pagebreak()\nMore draft content";
+    const draftArgs = { action: "save", id: revisionVersionId, sourceRevisionId: firstRevision, typstCode: draftSource };
+    const draftSave = await post("/draft", { ...draftArgs, expectedDraftToken: null });
+    assert.equal(draftSave.status, 200);
+    const { draft } = await draftSave.json();
+    const recovered = await (await fetch(versionUrl("/draft", revisionVersionId))).json();
+    assert.equal(recovered.draft.typstCode, draftSource);
+    assert.equal(recovered.draft.token, draft.token);
+    assert.equal((await post("/draft", { ...draftArgs, expectedDraftToken: null })).status, 409);
+    assert.equal((await (await fetch(versionUrl("/versions/read", revisionVersionId))).json()).typstCode, committedSource);
+    assert.equal((await fetch(versionUrl("/versions/pdf", revisionVersionId, firstRevision))).status, 200);
+    assert.equal((await post("/versions/save", { id: example.id, typstCode: draftSource })).status, 409);
+
+    const copied = await (await post("/versions/save", {
+      id: "copied-draft", cloneFromId: revisionVersionId, cloneFromRevisionId: firstRevision, typstCode: draftSource,
+    })).json();
+    assert.equal(copied.saved, true);
+    assert.equal(copied.typstCode, draftSource);
+    assert.equal(copied.meta.parentId, revisionVersionId);
+    assert.equal(copied.meta.parentRevisionId, firstRevision);
+    assert.equal((await (await fetch(versionUrl("/draft", revisionVersionId))).json()).draft.token, draft.token);
+    const broken = await (await post("/versions/save", {
+      id: copied.meta.id, sourceRevisionId: copied.meta.revisionId, typstCode: "#undefined-resume-variable",
+    })).json();
+    assert.equal(broken.saved, true);
+    assert.equal(broken.compileReport.ok, false);
+    assert.equal((await fetch(versionUrl("/versions/pdf", copied.meta.id, broken.meta.revisionId))).status, 422);
+
+    const publishedResponse = await post("/versions/save", {
+      id: revisionVersionId, sourceRevisionId: firstRevision, typstCode: draftSource, expectedDraftToken: draft.token,
+    });
+    assert.equal(publishedResponse.status, 200);
+    const published = await publishedResponse.json();
+    assert.equal(published.saved, true);
+    assert.equal(published.verdict.kind, "overflow");
+    assert.notEqual(published.meta.revisionId, firstRevision);
+    assert.equal((await (await fetch(versionUrl("/draft", revisionVersionId))).json()).draft, null);
+    assert.equal((await post("/versions/save", {
+      id: revisionVersionId, sourceRevisionId: firstRevision, typstCode: "Stale edit",
+    })).status, 409);
+    assert.equal((await fetch(versionUrl("/versions/pdf", revisionVersionId, published.meta.revisionId))).status, 422);
+    const historicalPdf = await fetch(`${versionUrl("/versions/pdf", revisionVersionId, firstRevision)}&textCheck=1`);
+    assert.equal(historicalPdf.status, 200);
+    assert.equal((await historicalPdf.json()).textCheck.text, committedSource);
+    const historicalZip = await fetch(versionUrl("/versions/bundle", revisionVersionId, firstRevision));
+    assert.equal(historicalZip.status, 200);
+    assert.equal(
+      Buffer.from(unzipSync(new Uint8Array(await historicalZip.arrayBuffer()))[`${revisionVersionId}.typ`]).toString("utf8"),
+      committedSource,
+    );
+    assert.equal((await fetch(versionUrl("/versions/read", revisionVersionId, "missing-revision"))).status, 404);
+
+    const appliedInput = {
+      id: "historical-app", company: "测试公司", roleTitle: "测试职位", versionId: revisionVersionId,
+    };
+    const closedOpportunity = await post("/applications/save", {
+      application: { company: "测试公司", roleTitle: "未投递职位", status: "rejected" },
+    });
+    assert.equal(closedOpportunity.status, 200);
+    const closed = (await closedOpportunity.json()).application;
+    assert.equal(closed.revisionId, undefined);
+    assert.equal((await post("/applications/advance", { id: closed.id, status: "applied" })).status, 422);
+    assert.equal((await post("/applications/save", {
+      application: { ...appliedInput, revisionId: published.meta.revisionId }, markAppliedNow: true,
+    })).status, 422);
+    const submitted = await post("/applications/save", {
+      application: { ...appliedInput, revisionId: firstRevision }, markAppliedNow: true,
+    });
+    assert.equal(submitted.status, 200);
+    assert.equal((await submitted.json()).application.revisionId, firstRevision);
+    const advancedSubmission = await (await post("/applications/advance", { id: appliedInput.id, status: "interviewing" })).json();
+    assert.equal(advancedSubmission.application.revisionId, firstRevision);
+
+    const removed = await post("/versions/delete", { id: revisionVersionId });
+    assert.equal(removed.status, 200);
+    assert.equal((await fetch(versionUrl("/versions/read", revisionVersionId))).status, 404);
+    const historicalCopy = await (await post("/versions/save", {
+      id: "historical-copy",
+      cloneFromId: revisionVersionId,
+      cloneFromRevisionId: firstRevision,
+      meta: { notes: "复盘使用投递时的简历" },
+    })).json();
+    assert.equal(historicalCopy.typstCode, committedSource);
+    assert.equal(historicalCopy.meta.parentRevisionId, firstRevision);
+    const annotated = await (await post("/versions/save", {
+      id: historicalCopy.meta.id,
+      meta: { notes: "面试后更新备注", parentRevisionId: firstRevision },
+    })).json();
+    assert.equal(annotated.meta.revisionId, historicalCopy.meta.revisionId);
+    assert.equal(annotated.meta.parentRevisionId, firstRevision);
+
+    const tools = new Map();
+    const disposeTools = registerReversumeTools({ tools: {
+      register(tool) {
+        tools.set(tool.name, tool);
+        return () => tools.delete(tool.name);
+      },
+    } }, services);
+    try {
+      const writeTypst = tools.get("reversume_write_typst");
+      const readRevision = (revisionId) => writeTypst.execute({
+        cwd: tmpWs, id: revisionVersionId, action: "read_revision", revisionId,
+      });
+      assert.equal((await readRevision(firstRevision)).typstCode, committedSource);
+      assert.equal((await readRevision(published.meta.revisionId)).typstCode, draftSource);
+      assert.equal((await readRevision("missing-revision")).ok, false);
+      await assert.rejects(readRevision(undefined), /requires "revisionId"/);
+
+      const aiId = "ai-unpublished";
+      const aiSource = "= Edited by AI\n\nExperience summary.\n";
+      const staged = await writeTypst.execute({ cwd: tmpWs, id: aiId, typstCode: aiSource });
+      assert.equal(staged.staged, true);
+      assert.equal(staged.meta.draftOnly, true);
+      const baseline = staged.sourceRevisionId;
+      assert.equal((await fetch(versionUrl("/versions/pdf", aiId))).status, 422);
+      assert.equal((await fetch(versionUrl("/versions/bundle", aiId, baseline))).status, 422);
+      assert.deepEqual((await (await fetch(versionUrl("/versions/revisions", aiId))).json()).revisions, []);
+      const cannotCopyBaseline = await post("/versions/save", {
+        id: "ai-baseline-copy", cloneFromId: aiId, cloneFromRevisionId: baseline,
+      });
+      assert.equal(cannotCopyBaseline.status, 422);
+
+      const publication = await post("/versions/save", {
+        id: aiId, typstCode: aiSource, sourceRevisionId: baseline, expectedDraftToken: staged.draftToken,
+      });
+      assert.equal(publication.status, 200);
+      const released = (await publication.json()).meta;
+      assert.notEqual(released.revisionId, baseline);
+      assert.equal((await fetch(versionUrl("/versions/pdf", aiId, released.revisionId))).status, 200);
+      assert.equal((await fetch(versionUrl("/versions/pdf", aiId, baseline))).status, 422);
+      const savedHistory = await (await fetch(versionUrl("/versions/revisions", aiId))).json();
+      assert.deepEqual(savedHistory.revisions.map((revision) => revision.revisionId), [released.revisionId]);
+    } finally {
+      disposeTools();
+    }
 
     // 7. Guided Onboarding modes on POST /init & roleSessions merge on PUT /profile
     const wsDefer = fs.mkdtempSync(path.join(os.tmpdir(), "reversume-onboard-defer-"));
@@ -509,7 +670,7 @@ test("HTTP API routes (/dsh-reversume/api/*) end-to-end lifecycle", async () => 
       assert.equal(deferJson.profile.intentMode, "undecided");
       assert.equal(deferJson.profile.onboardingCompleted, false);
       assert.equal(deferJson.profile.onboardingDeferredForChat, true);
-      assert.equal(deferJson.versions.length, 1);
+      assert.equal(deferJson.versions.length, 2);
 
       // Saving first JD later via POST /jds/save automatically completes onboarding
       const firstJdAfterDefer = await fetch(`${base}/jds/save`, {
@@ -558,7 +719,7 @@ test("HTTP API routes (/dsh-reversume/api/*) end-to-end lifecycle", async () => 
       assert.equal(exploreJson.profile.onboardingDeferredForChat, false);
       assert.equal(exploreJson.jds.length, 1);
       assert.equal(exploreJson.jds[0].pool, "practice");
-      assert.equal(exploreJson.versions[0].jdId, exploreJson.jds[0].id);
+      assert.equal(exploreJson.versions.find((item) => item.id === exploreJson.activeVersionId).jdId, exploreJson.jds[0].id);
 
       // 7d. mode === "complete" + intentMode: "targeted" -> pool: "protected"
       const targetedRes = await fetch(`${base}/init`, {
@@ -654,6 +815,7 @@ test("HTTP API routes (/dsh-reversume/api/*) end-to-end lifecycle", async () => 
       const appAppliedJson = await appMarkApplied.json();
       assert.equal(appAppliedJson.ok, true);
       assert.equal(appAppliedJson.application.status, "applied");
+      assert.equal(appAppliedJson.application.revisionId, exploreJson.versions.find((item) => item.id === exploreJson.activeVersionId).revisionId);
       assert.ok(appAppliedJson.application.appliedAt, "markAppliedNow must stamp appliedAt");
       assert.equal(appAppliedJson.application.timeline.length, 1);
       assert.equal(appAppliedJson.application.timeline[0].stage, "已投递");
@@ -715,6 +877,84 @@ test("HTTP API routes (/dsh-reversume/api/*) end-to-end lifecycle", async () => 
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }
+});
+
+test("HTTP history lists saved revisions and returns the original archived PDFs after workspace assets change", async (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "reversume-archived-pdf-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+
+  function mount(services) {
+    const routes = new Map();
+    const base = "/dsh-reversume/api";
+    registerReversumeRoutes({ webServer: { register(route) {
+      routes.set(route.path, route.handler);
+      return () => routes.delete(route.path);
+    } } }, services);
+    return async (route, query = {}, input) => {
+      const chunks = input ? [Buffer.from(JSON.stringify({ cwd, ...input }))] : [];
+      const req = Object.assign(Readable.from(chunks), {
+        method: input ? "POST" : "GET",
+        url: `${base}${route}?${new URLSearchParams({ cwd, ...query })}`,
+      });
+      let status;
+      let response;
+      await routes.get(`${base}${route}`)(req, {
+        writeHead(value) { status = value; },
+        end(value) { response = value; },
+      });
+      return { status, response, json: () => JSON.parse(response) };
+    };
+  }
+
+  const services = createReversumeServices(PACKAGE_ROOT);
+  const request = mount(services);
+  const store = services.resolveWorkspace(cwd);
+  const id = "archived-resume";
+  const images = path.join(cwd, "images");
+  fs.mkdirSync(images);
+  const caption = path.join(images, "caption.typ");
+  fs.writeFileSync(caption, "Original caption\n");
+  const source = store.loadBlankTypst() +
+    '#redact(alter: "Contact hidden")[person\\@example.com]\n#include "images/caption.typ"\n';
+  const first = store.saveVersion(id, source);
+  const firstQuery = { id, revisionId: first.revisionId, textCheck: "1" };
+  const firstExport = await request("/versions/pdf", firstQuery);
+  assert.equal(firstExport.status, 200);
+  const plain = firstExport.json();
+  assert.match(plain.textCheck.text, /Original caption/);
+  assert.match(plain.textCheck.text, /person@example\.com/);
+  const redactedExport = await request("/versions/pdf", { ...firstQuery, redact: "1" });
+  assert.equal(redactedExport.status, 200);
+  const redacted = redactedExport.json();
+  assert.equal(redacted.textCheck.redacted, true);
+  assert.doesNotMatch(redacted.textCheck.text, /person@example\.com/);
+  assert.notEqual(redacted.pdfBase64, plain.pdfBase64);
+
+  fs.writeFileSync(caption, "Updated caption\n");
+  const second = store.saveVersion(id, source + "\nUpdated resume.\n");
+  const history = await request("/versions/revisions", { id });
+  assert.equal(history.status, 200);
+  assert.deepEqual(history.json().revisions.map((entry) => entry.revisionId), [second.revisionId, first.revisionId]);
+  const submitted = await request("/applications/save", {}, {
+    application: { company: "Example", roleTitle: "Engineer", versionId: id, revisionId: second.revisionId },
+    markAppliedNow: true,
+  });
+  assert.equal(submitted.status, 200);
+  assert.equal(submitted.json().application.revisionId, second.revisionId);
+
+  fs.unlinkSync(caption);
+  store.deleteVersion(id);
+  const reopened = mount(createReversumeServices(PACKAGE_ROOT));
+  const retrieved = await reopened("/versions/pdf", firstQuery);
+  assert.equal(retrieved.status, 200);
+  assert.deepEqual(retrieved.json(), plain);
+  const retrievedRedacted = await reopened("/versions/pdf", { ...firstQuery, redact: "1" });
+  assert.equal(retrievedRedacted.status, 200);
+  assert.deepEqual(retrievedRedacted.json(), redacted);
+  const fromSubmission = await reopened("/versions/pdf", { id, revisionId: second.revisionId, textCheck: "1" });
+  assert.equal(fromSubmission.status, 200);
+  assert.match(fromSubmission.json().textCheck.text, /Updated caption/);
+  assert.doesNotMatch(fromSubmission.json().textCheck.text, /Original caption/);
 });
 
 test("Real @deepseek-ai/cordis v4 Context mounts lib/index.js cleanly without Proxy get-without-inject errors", async (t) => {

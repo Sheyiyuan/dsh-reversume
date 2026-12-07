@@ -1,16 +1,20 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createHash, randomUUID } from "node:crypto";
 import {
   APPLICATION_STATUS_LABELS,
   ApplicationRecordSchema,
   BulletRecordSchema,
   DEFAULT_RESUME_PROFILE,
+  DEFAULT_VISUAL_CONFIG,
   ExperienceRecordSchema,
   JDRecordSchema,
   ResumeProfileSchema,
+  VersionDraftSchema,
   VersionMetaSchema,
   XpRecordSchema,
+  hasSubmittedApplication,
   normalizeResumeSection,
   type ApplicationRecord,
   type ApplicationStatus,
@@ -18,6 +22,7 @@ import {
   type ExperienceRecord,
   type JDRecord,
   type ResumeProfile,
+  type VersionDraft,
   type VersionMeta,
   type XpRecord,
 } from "../shared/schema.js";
@@ -25,7 +30,9 @@ import {
   STARTER_VERSION_META,
   buildStarterTypst,
 } from "../shared/placeholders.js";
+import { formatVisualConfigBlock } from "../shared/typst-blocks.js";
 import type {
+  ArchivedRevisionPdf,
   WorkspaceStateResponse,
   WorkspaceStoreContract,
   XpQueryFilter,
@@ -55,9 +62,32 @@ function writeFileAtomicSync(targetPath: string, content: string | Uint8Array): 
     dir,
     `.${path.basename(targetPath)}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`,
   );
-  fs.writeFileSync(tmpPath, content);
-  fs.renameSync(tmpPath, targetPath);
+  try {
+    fs.writeFileSync(tmpPath, content);
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    removeUncommittedFile(tmpPath);
+    throw err;
+  }
 }
+
+function removeUncommittedFile(filePath: string): void {
+  try {
+    fs.rmSync(filePath, { force: true });
+  } catch {
+    // Keep the original write error if cleanup also fails.
+  }
+}
+
+const EXAMPLE_VERSION_ID = "reversume-example";
+const REVISION_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+
+type StoredVersion = { meta: VersionMeta; typstCode: string };
+type VersionHead = { meta: VersionMeta; publishedDraftToken?: string };
+
+export class VersionConflictError extends Error {}
+export class ReadOnlyVersionError extends Error {}
+export class VersionRevisionError extends Error {}
 
 export class WorkspaceStore implements WorkspaceStoreContract {
   readonly workspaceDir: string;
@@ -86,6 +116,18 @@ export class WorkspaceStore implements WorkspaceStoreContract {
     return path.join(this.rootDir, "versions");
   }
 
+  private draftPath(id: string): string {
+    return path.join(this.rootDir, "drafts", `${id}.json`);
+  }
+
+  private versionRevisionsDir(id: string): string {
+    return path.join(this.rootDir, "revisions", `${id}.revisions`);
+  }
+
+  private revisionPath(id: string, revisionId: string): string {
+    return path.join(this.versionRevisionsDir(id), `${revisionId}.json`);
+  }
+
   private get importsDir(): string {
     return path.join(this.rootDir, "imports");
   }
@@ -108,6 +150,28 @@ export class WorkspaceStore implements WorkspaceStoreContract {
     return buildStarterTypst(profile);
   }
 
+  loadBlankTypst(profile?: ResumeProfile): string {
+    const name = profile?.name.trim();
+    return [
+      '#import "style.typ": *',
+      "",
+      formatVisualConfigBlock(DEFAULT_VISUAL_CONFIG),
+      "",
+      name ? `= #redact(alter: "求职者")[#text(${JSON.stringify(name)})]` : "= 个人简历",
+      "",
+    ].join("\n");
+  }
+
+  private ensureExampleVersion(): void {
+    if (!this.readVersion(EXAMPLE_VERSION_ID)) {
+      this.saveVersion(EXAMPLE_VERSION_ID, this.loadStarterTypst(), {
+        name: "简历示例",
+        versionTag: "示例",
+        readOnly: true,
+      });
+    }
+  }
+
   ensureInitialized(opts?: { seedStarter?: boolean; jdId?: string }): WorkspaceStateResponse {
     this.ensureDirs();
     if (!fs.existsSync(this.profilePath)) {
@@ -122,14 +186,13 @@ export class WorkspaceStore implements WorkspaceStoreContract {
     }
 
     if (opts?.seedStarter !== false) {
-      const existingVersions = this.listVersions();
+      const existingVersions = this.listVersions().filter((version) => !version.readOnly);
       if (existingVersions.length === 0) {
         const profile = this.readProfile();
-        const starterCode = this.loadStarterTypst(profile);
+        const starterCode = this.loadBlankTypst(profile);
         this.saveVersion(STARTER_VERSION_META.id, starterCode, {
-          name: STARTER_VERSION_META.name,
+          name: STARTER_VERSION_META.blankName,
           versionTag: STARTER_VERSION_META.versionTag,
-          notes: STARTER_VERSION_META.notes,
           ...(opts?.jdId ? { jdId: opts.jdId } : {}),
         });
       } else if (
@@ -138,12 +201,8 @@ export class WorkspaceStore implements WorkspaceStoreContract {
         existingVersions[0]?.id === STARTER_VERSION_META.id &&
         !existingVersions[0]?.jdId
       ) {
-        const profile = this.readProfile();
-        const starterCode = this.loadStarterTypst(profile);
-        this.saveVersion(STARTER_VERSION_META.id, starterCode, {
-          ...existingVersions[0],
-          jdId: opts.jdId,
-        });
+        const starter = this.readVersion(STARTER_VERSION_META.id);
+        if (starter) this.saveVersion(starter.meta.id, starter.typstCode, { jdId: opts.jdId });
       }
     }
 
@@ -152,6 +211,7 @@ export class WorkspaceStore implements WorkspaceStoreContract {
 
   getState(): WorkspaceStateResponse {
     const initialized = this.isInitialized();
+    if (initialized) this.ensureExampleVersion();
     const profile = this.readProfile();
     const records = this.readXpRecords();
     const experiences = records.filter((r): r is ExperienceRecord => r.kind === "experience");
@@ -171,7 +231,7 @@ export class WorkspaceStore implements WorkspaceStoreContract {
       jds,
       versions,
       applications,
-      activeVersionId: versions[0]?.id,
+      activeVersionId: (versions.find((version) => !version.readOnly) ?? versions[0])?.id,
     };
   }
 
@@ -463,73 +523,163 @@ export class WorkspaceStore implements WorkspaceStoreContract {
 
   listVersions(): VersionMeta[] {
     if (!fs.existsSync(this.versionsDir)) return [];
-    const metas: VersionMeta[] = [];
-    const entries = fs.readdirSync(this.versionsDir);
-    const typFiles = entries.filter((f) => f.endsWith(".typ"));
-
-    for (const typFile of typFiles) {
-      const id = typFile.slice(0, -4);
-      const typPath = path.join(this.versionsDir, typFile);
-      const metaPath = path.join(this.versionsDir, `${id}.meta.json`);
-      if (fs.existsSync(metaPath)) {
-        try {
-          const parsed = VersionMetaSchema.parse(
-            JSON.parse(fs.readFileSync(metaPath, "utf8")),
-          );
-          metas.push(parsed);
-          continue;
-        } catch {
-          // Fall through to synthesized metadata
-        }
-      }
-      const stat = fs.statSync(typPath);
-      const iso = new Date(stat.mtimeMs).toISOString();
-      metas.push({
-        id,
-        name: id,
-        versionTag: "v0.1",
-        createdAt: iso,
-        updatedAt: iso,
-      });
-    }
-
-    return metas.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const ids = new Set(fs.readdirSync(this.versionsDir).flatMap((file) => {
+      if (file.endsWith(".typ")) return [file.slice(0, -4)];
+      if (file.endsWith(".meta.json")) return [file.slice(0, -10)];
+      return [];
+    }));
+    return [...ids].flatMap((id) => {
+      const savedMeta = this.readVersionMeta(id);
+      const meta = savedMeta?.revisionId ? savedMeta : this.readVersion(id)?.meta;
+      return meta ? [meta] : [];
+    }).sort((a, b) => Number(!!a.readOnly) - Number(!!b.readOnly) || b.updatedAt.localeCompare(a.updatedAt));
   }
 
-  readVersion(id: string): { meta: VersionMeta; typstCode: string } | undefined {
+  listVersionRevisions(id: string): VersionMeta[] {
     const safeId = sanitizeFileId(id, "version");
+    const head = this.readVersion(safeId)?.meta;
+    const directory = this.versionRevisionsDir(safeId);
+    const entries = fs.existsSync(directory) ? fs.readdirSync(directory) : [];
+    const history = entries.flatMap((entry) => {
+      if (!entry.endsWith(".json")) return [];
+      const revisionId = entry.slice(0, -5);
+      if (revisionId === head?.revisionId) return [];
+      const meta = this.readRevision(safeId, revisionId)?.meta;
+      return meta && !meta.draftOnly ? [meta] : [];
+    }).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return head?.revisionId && !head.draftOnly ? [head, ...history] : history;
+  }
+
+  private readVersionHead(id: string): VersionHead | undefined {
+    const metaPath = path.join(this.versionsDir, `${id}.meta.json`);
+    if (!fs.existsSync(metaPath)) return undefined;
+    try {
+      const payload = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+      const meta = VersionMetaSchema.parse(payload);
+      return {
+        meta: { ...meta, id, ...(meta.isSnapshot ? { readOnly: true } : {}) },
+        publishedDraftToken: typeof payload.publishedDraftToken === "string" ? payload.publishedDraftToken : undefined,
+      };
+    } catch {
+      return undefined;
+    }
+  }
+
+  private readVersionMeta(id: string): VersionMeta | undefined {
+    return this.readVersionHead(id)?.meta;
+  }
+
+  private writeVersionMeta(meta: VersionMeta, publishedDraftToken?: string): void {
+    const payload = { ...meta, publishedDraftToken };
+    writeFileAtomicSync(path.join(this.versionsDir, `${meta.id}.meta.json`), JSON.stringify(payload, null, 2) + "\n");
+  }
+
+  private readRevision(id: string, revisionId: string): StoredVersion | undefined {
+    if (!REVISION_ID_PATTERN.test(revisionId)) return undefined;
+    const filePath = this.revisionPath(id, revisionId);
+    if (!fs.existsSync(filePath)) return undefined;
+    const snapshot = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    const meta = VersionMetaSchema.parse(snapshot.meta);
+    if (meta.id !== id || meta.revisionId !== revisionId || typeof snapshot.typstCode !== "string") {
+      throw new VersionRevisionError("简历修订文件与索引不一致");
+    }
+    return { meta, typstCode: snapshot.typstCode };
+  }
+
+  private archiveVersion(version: StoredVersion): void {
+    const { id, revisionId } = version.meta;
+    if (!revisionId) throw new VersionRevisionError("简历版本缺少修订标识");
+    const filePath = this.revisionPath(id, revisionId);
+    if (!fs.existsSync(filePath)) writeFileAtomicSync(filePath, JSON.stringify(version) + "\n");
+  }
+
+  private revisionPdfPath(id: string, revisionId: string, redacted: boolean): string {
+    if (!REVISION_ID_PATTERN.test(revisionId)) throw new VersionRevisionError("无效的简历修订 ID");
+    const versionDirectory = this.versionRevisionsDir(sanitizeFileId(id, "version"));
+    return path.join(versionDirectory, "pdf", `${revisionId}-${redacted ? "redacted" : "original"}.json`);
+  }
+
+  readRevisionPdf(id: string, revisionId: string, redacted: boolean): ArchivedRevisionPdf | undefined {
+    const filePath = this.revisionPdfPath(id, revisionId, redacted);
+    return fs.existsSync(filePath) ? JSON.parse(fs.readFileSync(filePath, "utf8")) : undefined;
+  }
+
+  archiveRevisionPdf(version: StoredVersion, redacted: boolean, pdf: ArchivedRevisionPdf): ArchivedRevisionPdf {
+    const { id, revisionId, draftOnly } = version.meta;
+    if (!revisionId || draftOnly) throw new VersionRevisionError("须先保存简历修订才能归档 PDF");
+    this.archiveVersion(version);
+    const filePath = this.revisionPdfPath(id, revisionId, redacted);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const temporary = `${filePath}.${randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(temporary, JSON.stringify(pdf) + "\n", { flag: "wx", mode: 0o600 });
+      try {
+        // Install complete bytes once, even if two hosts render the same revision.
+        fs.linkSync(temporary, filePath);
+        return pdf;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+        return JSON.parse(fs.readFileSync(filePath, "utf8"));
+      }
+    } finally {
+      removeUncommittedFile(temporary);
+    }
+  }
+
+  readVersion(id: string, revisionId?: string): StoredVersion | undefined {
+    const safeId = sanitizeFileId(id, "version");
+    if (revisionId !== undefined) {
+      const snapshot = this.readRevision(safeId, revisionId);
+      if (snapshot || !revisionId.startsWith("legacy-")) return snapshot;
+    }
+    const savedMeta = this.readVersionMeta(safeId);
+    if (savedMeta?.revisionId) {
+      if (revisionId !== undefined) return undefined;
+      const snapshot = this.readRevision(safeId, savedMeta.revisionId);
+      if (!snapshot) throw new VersionRevisionError("找不到版本指向的简历修订");
+      return { meta: savedMeta, typstCode: snapshot.typstCode };
+    }
     const typPath = path.join(this.versionsDir, `${safeId}.typ`);
     if (!fs.existsSync(typPath)) return undefined;
-
     const typstCode = fs.readFileSync(typPath, "utf8");
-    const metaPath = path.join(this.versionsDir, `${safeId}.meta.json`);
-    if (fs.existsSync(metaPath)) {
-      try {
-        const meta = VersionMetaSchema.parse(JSON.parse(fs.readFileSync(metaPath, "utf8")));
-        return { meta, typstCode };
-      } catch {
-        // Fallback below
-      }
-    }
-
+    const legacyRevisionId = `legacy-${createHash("sha256").update(typstCode).digest("hex").slice(0, 20)}`;
+    if (revisionId !== undefined && revisionId !== legacyRevisionId) return undefined;
     const iso = new Date(fs.statSync(typPath).mtimeMs).toISOString();
-    return {
+    const legacy: StoredVersion = {
       meta: {
         id: safeId,
         name: safeId,
         versionTag: "v0.1",
         createdAt: iso,
         updatedAt: iso,
+        ...savedMeta,
+        revisionId: legacyRevisionId,
       },
       typstCode,
     };
+    if (revisionId !== undefined) this.archiveVersion(legacy);
+    return legacy;
   }
 
   saveVersion(
     id: string,
     typstCode: string,
     metaPatch?: Partial<VersionMeta>,
+    opts?: { sourceRevisionId?: string; expectedDraftToken?: string | null },
   ): VersionMeta {
+    const safeId = sanitizeFileId(id, "version");
+    const existing = this.readVersion(safeId);
+    if (existing?.meta.readOnly) throw new ReadOnlyVersionError("此简历版本为只读，请复制后编辑");
+    if (opts?.sourceRevisionId !== undefined && existing?.meta.revisionId !== opts.sourceRevisionId) {
+      throw new VersionConflictError("当前版本已有更新，请重新读取后保存，或将草稿另存为新版本");
+    }
+    const draft = opts?.expectedDraftToken !== undefined
+      ? this.requireDraftToken(safeId, opts.expectedDraftToken)
+      : undefined;
+    if (draft && (draft.typstCode !== typstCode || draft.sourceRevisionId !== existing?.meta.revisionId)) {
+      throw new VersionConflictError("该草稿的内容或来源已更改，请重新读取后保存");
+    }
+
     this.ensureDirs();
     if (!fs.existsSync(this.xpLibPath)) {
       writeFileAtomicSync(this.xpLibPath, "");
@@ -541,30 +691,105 @@ export class WorkspaceStore implements WorkspaceStoreContract {
       );
     }
 
-    const safeId = sanitizeFileId(id, "version");
-    const existing = this.readVersion(safeId)?.meta;
+    const previous = existing?.meta;
     const now = new Date().toISOString();
+    const sourceChanged = !existing || existing.typstCode !== typstCode;
+    const draftOnly = metaPatch && Object.hasOwn(metaPatch, "draftOnly")
+      ? metaPatch.draftOnly
+      : !sourceChanged && !draft ? previous?.draftOnly : undefined;
+    const newRevision = sourceChanged || !!draftOnly !== !!previous?.draftOnly;
+    const revisionId = newRevision ? `rev-${randomUUID()}` : previous?.revisionId;
 
     const meta = VersionMetaSchema.parse({
-      ...existing,
+      ...previous,
       ...metaPatch,
       id: safeId,
-      name: metaPatch?.name || existing?.name || safeId,
-      versionTag: metaPatch?.versionTag || existing?.versionTag || "v0.1",
-      createdAt: existing?.createdAt ?? metaPatch?.createdAt ?? now,
+      name: metaPatch?.name || previous?.name || safeId,
+      versionTag: metaPatch?.versionTag || previous?.versionTag || "v0.1",
+      revisionId,
+      draftOnly,
+      createdAt: previous?.createdAt ?? metaPatch?.createdAt ?? now,
       updatedAt: now,
     });
 
-    writeFileAtomicSync(path.join(this.versionsDir, `${safeId}.typ`), typstCode);
-    writeFileAtomicSync(
-      path.join(this.versionsDir, `${safeId}.meta.json`),
-      JSON.stringify(meta, null, 2) + "\n",
-    );
+    const previousHead = this.readVersionHead(safeId);
+    if (existing && !previousHead?.meta.revisionId) {
+      this.archiveVersion(existing);
+    }
+    if (newRevision) this.archiveVersion({ meta, typstCode });
+    try {
+      // The head commits the revision and retires the published backup.
+      this.writeVersionMeta(meta, draft?.token ?? previousHead?.publishedDraftToken);
+    } catch (err) {
+      if (newRevision && revisionId) removeUncommittedFile(this.revisionPath(safeId, revisionId));
+      throw err;
+    }
+
+    if (!draftOnly) {
+      const mirrorPath = path.join(this.versionsDir, `${safeId}.typ`);
+      try {
+        if (newRevision || !fs.existsSync(mirrorPath) || fs.readFileSync(mirrorPath, "utf8") !== typstCode) {
+          writeFileAtomicSync(mirrorPath, typstCode);
+        }
+      } catch {
+        // The legacy mirror is refreshed on subsequent saves. The committed revision is authoritative.
+      }
+    }
     return meta;
+  }
+
+  getDraft(id: string): VersionDraft | undefined {
+    const safeId = sanitizeFileId(id, "version");
+    const filePath = this.draftPath(safeId);
+    if (!fs.existsSync(filePath)) return undefined;
+    const draft = VersionDraftSchema.parse(JSON.parse(fs.readFileSync(filePath, "utf8")));
+    return this.readVersionHead(safeId)?.publishedDraftToken === draft.token ? undefined : draft;
+  }
+
+  private requireDraftToken(id: string, expectedToken?: string | null): VersionDraft | undefined {
+    const draft = this.getDraft(id);
+    if (expectedToken !== undefined && expectedToken !== (draft?.token ?? null)) {
+      throw new VersionConflictError("草稿已在其他位置更新，请保留当前内容并重新读取草稿");
+    }
+    return draft;
+  }
+
+  saveDraft(id: string, sourceRevisionId: string, typstCode: string, expectedDraftToken?: string | null): VersionDraft {
+    const safeId = sanitizeFileId(id, "version");
+    const existing = this.readVersion(safeId);
+    if (existing?.meta.readOnly) throw new ReadOnlyVersionError("此简历版本为只读，请复制后编辑");
+    if (!existing || !this.readVersion(safeId, sourceRevisionId)) {
+      throw new VersionRevisionError("找不到草稿对应的版本修订");
+    }
+    const previous = this.requireDraftToken(safeId, expectedDraftToken);
+    if (previous?.sourceRevisionId === sourceRevisionId && previous.typstCode === typstCode) return previous;
+
+    const draft: VersionDraft = {
+      versionId: safeId,
+      sourceRevisionId,
+      typstCode,
+      token: randomUUID(),
+      ...(previous?.sourceRevisionId === sourceRevisionId ? { previousToken: previous.token } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    writeFileAtomicSync(this.draftPath(safeId), JSON.stringify(draft) + "\n");
+    return draft;
+  }
+
+  discardDraft(id: string, expectedDraftToken?: string | null): boolean {
+    const safeId = sanitizeFileId(id, "version");
+    if (!this.requireDraftToken(safeId, expectedDraftToken)) return false;
+    fs.unlinkSync(this.draftPath(safeId));
+    return true;
   }
 
   deleteVersion(id: string): boolean {
     const safeId = sanitizeFileId(id, "version");
+    const existing = this.readVersion(safeId);
+    if (safeId === EXAMPLE_VERSION_ID && existing?.meta.readOnly) {
+      throw new ReadOnlyVersionError("内置简历示例为只读");
+    }
+    if (existing) this.archiveVersion(existing);
     const typPath = path.join(this.versionsDir, `${safeId}.typ`);
     const metaPath = path.join(this.versionsDir, `${safeId}.meta.json`);
     let removed = false;
@@ -576,6 +801,7 @@ export class WorkspaceStore implements WorkspaceStoreContract {
       fs.unlinkSync(metaPath);
       removed = true;
     }
+    if (removed) this.discardDraft(safeId);
     return removed;
   }
 
@@ -622,6 +848,33 @@ export class WorkspaceStore implements WorkspaceStoreContract {
     return this.readApplicationsRaw().find((a) => a.id === id);
   }
 
+  private resolveApplicationVersion(
+    input: Pick<ApplicationRecord, "versionId" | "versionTag" | "revisionId">,
+    existing: ApplicationRecord | undefined,
+    pin: boolean,
+  ): Pick<ApplicationRecord, "versionId" | "versionTag" | "revisionId"> {
+    const submitted = hasSubmittedApplication(existing?.status, existing);
+    if (submitted && existing?.revisionId) {
+      if ((input.versionId !== undefined && input.versionId !== existing.versionId) ||
+          (input.revisionId !== undefined && input.revisionId !== existing.revisionId)) {
+        throw new VersionConflictError("投递记录已固定到原简历修订");
+      }
+      return { versionId: existing.versionId, versionTag: existing.versionTag, revisionId: existing.revisionId };
+    }
+
+    const versionId = input.versionId ?? existing?.versionId;
+    const revisionId = input.revisionId ?? (versionId === existing?.versionId ? existing?.revisionId : undefined);
+    const versionTag = input.versionTag ?? existing?.versionTag;
+    if (revisionId && !versionId) throw new VersionRevisionError("选择简历修订时需要同时指定简历版本");
+    if (versionId && (revisionId || (pin && !submitted))) {
+      const source = this.readVersion(versionId, revisionId);
+      if (!source || source.meta.draftOnly) throw new VersionRevisionError("找不到可用于投递的简历修订");
+      this.archiveVersion(source);
+      return { versionId: source.meta.id, versionTag: source.meta.versionTag, revisionId: source.meta.revisionId };
+    }
+    return { versionId, versionTag, revisionId: undefined };
+  }
+
   saveApplication(
     input: Partial<ApplicationRecord> & { company: string; roleTitle: string },
     opts?: { markAppliedNow?: boolean },
@@ -644,8 +897,10 @@ export class WorkspaceStore implements WorkspaceStoreContract {
       ? [...input.timeline]
       : [...(existing?.timeline ?? [])];
 
-    const versionTag =
-      input.versionTag !== undefined ? input.versionTag : existing?.versionTag;
+    const submitted = opts?.markAppliedNow === true
+      || hasSubmittedApplication(existing?.status, existing)
+      || hasSubmittedApplication(nextStatus, { appliedAt: input.appliedAt ?? existing?.appliedAt, timeline: baseTimeline });
+    const version = this.resolveApplicationVersion(input, existing, submitted);
 
     let appliedAt = input.appliedAt ?? existing?.appliedAt;
     const shouldStampApplied =
@@ -661,7 +916,7 @@ export class WorkspaceStore implements WorkspaceStoreContract {
           at: appliedAt,
           status: "applied",
           stage: "已投递",
-          ...(versionTag ? { note: `使用版本 ${versionTag}` } : {}),
+          ...(version.versionTag ? { note: `使用版本 ${version.versionTag}` } : {}),
         });
       }
     }
@@ -669,11 +924,13 @@ export class WorkspaceStore implements WorkspaceStoreContract {
     const record = ApplicationRecordSchema.parse({
       ...existing,
       ...input,
+      ...version,
       id,
       company: input.company.trim(),
       roleTitle: input.roleTitle.trim(),
       pool: input.pool ?? existing?.pool ?? "practice",
       status: nextStatus,
+      submitted: submitted ? true : undefined,
       ...(appliedAt !== undefined ? { appliedAt } : {}),
       timeline: baseTimeline,
       createdAt: existing?.createdAt ?? input.createdAt ?? now,
@@ -689,6 +946,7 @@ export class WorkspaceStore implements WorkspaceStoreContract {
   advanceApplication(input: {
     id: string;
     status?: ApplicationStatus;
+    revisionId?: string;
     interviewStage?: string;
     nextInterviewAt?: string;
     note?: string;
@@ -701,6 +959,10 @@ export class WorkspaceStore implements WorkspaceStoreContract {
     const now = new Date().toISOString();
     const at = input.at?.trim() || now;
     const nextStatus: ApplicationStatus = input.status ?? existing.status;
+    const submitted = hasSubmittedApplication(existing.status, existing) || hasSubmittedApplication(nextStatus, existing);
+    const version = this.resolveApplicationVersion(
+      { revisionId: input.revisionId }, existing, submitted,
+    );
     const nextInterviewStage =
       input.interviewStage !== undefined
         ? input.interviewStage.trim() || undefined
@@ -722,7 +984,7 @@ export class WorkspaceStore implements WorkspaceStoreContract {
       "进度更新";
     const noteText =
       input.note?.trim() ||
-      (newlyApplied && existing.versionTag ? `使用版本 ${existing.versionTag}` : undefined);
+      (newlyApplied && version.versionTag ? `使用版本 ${version.versionTag}` : undefined);
 
     const timeline = [
       ...existing.timeline,
@@ -737,7 +999,9 @@ export class WorkspaceStore implements WorkspaceStoreContract {
 
     const record = ApplicationRecordSchema.parse({
       ...existing,
+      ...version,
       status: nextStatus,
+      submitted: submitted ? true : undefined,
       appliedAt,
       interviewStage: nextInterviewStage,
       nextInterviewAt,

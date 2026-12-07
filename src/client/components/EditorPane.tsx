@@ -36,12 +36,13 @@ function savePref(key: string, value: string) {
  * Card quick-editor / `.typ` source editor with compact toolbar & floating typography popover.
  * Live A4 SVG preview is rendered side-by-side in StudioApp's dedicated full-height right pane.
  */
-export function EditorPane({ onCreateVersion }: { onCreateVersion: () => void }) {
+export function EditorPane({ onCreateVersion, copying }: { onCreateVersion: () => void; copying: boolean }) {
   const {
     workspace,
     activeVersionId,
     setTab,
     doc,
+    docLoading,
     docError,
     setCode,
     config,
@@ -50,8 +51,10 @@ export function EditorPane({ onCreateVersion }: { onCreateVersion: () => void })
     compiling,
     saving,
     dirty,
+    draftConflict,
     exporting,
     persist,
+    saveAs,
     exportFile,
   } = useStudio();
 
@@ -70,11 +73,11 @@ export function EditorPane({ onCreateVersion }: { onCreateVersion: () => void })
         <EmptyState
           icon="logo"
           title="还没有简历版本"
-          hint="创建一份 v0.1 起步模板，或先去「经历库」导入旧简历。"
+          hint="新建一份空白简历，或先去「经历库」导入旧简历。"
           action={
             <div className="rvs-row">
               <button type="button" className="rvs-btn rvs-btn-primary" onClick={onCreateVersion}>
-                <Icon name="plus" /> 新建 v0.1
+                <Icon name="plus" /> 新建空白简历
               </button>
               <button type="button" className="rvs-btn" onClick={() => setTab("xplib")}>
                 <Icon name="upload" /> 导入旧简历
@@ -86,7 +89,7 @@ export function EditorPane({ onCreateVersion }: { onCreateVersion: () => void })
     );
   }
 
-  if (docError && !doc) {
+  if (docError && !docLoading && doc?.id !== activeVersionId) {
     return (
       <div className="rvs-pane">
         <EmptyState icon="warn" title="读取版本失败" hint={docError} />
@@ -94,7 +97,7 @@ export function EditorPane({ onCreateVersion }: { onCreateVersion: () => void })
     );
   }
 
-  if (!doc) {
+  if (!doc || docLoading || doc.id !== activeVersionId) {
     return (
       <div className="rvs-pane" style={{ padding: 14, gap: 10 }}>
         <div className="rvs-skel" style={{ height: 32 }} />
@@ -104,8 +107,10 @@ export function EditorPane({ onCreateVersion }: { onCreateVersion: () => void })
   }
 
   const meta = doc.meta;
+  const readOnly = Boolean(meta.readOnly || meta.isSnapshot);
+  const showCards = !readOnly && editMode === "cards";
   const jd = meta.jdId ? workspace?.jds.find((j) => j.id === meta.jdId) : undefined;
-  const guard = protectedPoolRisk(jd, meta, workspace?.versions.filter((v) => !v.isSnapshot).length ?? 0);
+  const guard = protectedPoolRisk(jd, meta, workspace?.versions.filter((v) => !v.readOnly && !v.isSnapshot).length ?? 0);
   const errorCount = report?.diagnostics.filter((d) => d.severity === "error").length ?? 0;
 
   return (
@@ -113,7 +118,7 @@ export function EditorPane({ onCreateVersion }: { onCreateVersion: () => void })
       {/* Responsive flat editor toolbar (single 40px row when wide; wraps cleanly into 2 balanced rows when narrow) */}
       <div className={cx("rvs-subbar rvs-editor-bar", configOpen && "has-popover")} data-reversume-editor-bar="">
         <div className="rvs-bar-group">
-          <Segmented<EditMode>
+          {!readOnly && <Segmented<EditMode>
             size="sm"
             value={editMode}
             onChange={setEditMode}
@@ -142,40 +147,44 @@ export function EditorPane({ onCreateVersion }: { onCreateVersion: () => void })
                 title: "直接编辑 Typst 源码，查看行号与中文编译诊断",
               },
             ]}
-          />
+          />}
 
-          <VisualConfigBar
+          {!readOnly && <VisualConfigBar
             config={config}
             open={configOpen}
             onToggle={() => setConfigOpen((v) => !v)}
             onClose={() => setConfigOpen(false)}
             onPatch={patchConfig}
-          />
+          />}
         </div>
 
         <div className="rvs-bar-group rvs-bar-end">
           <span
-            className={cx("rvs-status", saving || compiling ? "is-busy" : dirty ? "is-dirty" : "is-saved")}
+            className={cx("rvs-status", saving || compiling ? "is-busy" : dirty || doc.meta.draftOnly ? "is-dirty" : "is-saved")}
             title={doc.meta.updatedAt ? `上次保存：${formatTime(doc.meta.updatedAt)}` : undefined}
           >
             <span className="rvs-status-dot" />
-            <span className="rvs-hide-narrow">{saving ? "保存中" : compiling ? "编译中" : dirty ? "未保存" : "已保存"}</span>
+            <span className="rvs-hide-narrow">{readOnly ? "只读" : saving ? "保存中" : compiling ? "编译中" : dirty || doc.meta.draftOnly ? "草稿" : "已保存"}</span>
           </span>
 
-          <button
+          {!readOnly && <button
             type="button"
             className="rvs-btn rvs-btn-sm"
-            disabled={saving || !dirty}
-            title="保存源码（Ctrl/Cmd+S）"
+            disabled={saving || copying || (!dirty && !doc.meta.draftOnly) || draftConflict}
+            title="将当前源码保存为新修订（Ctrl/Cmd+S）"
             onClick={() => void persist({ strict: false })}
           >
             <Icon name="save" size={12} /> 保存
+          </button>}
+
+          <button type="button" className="rvs-btn rvs-btn-sm" disabled={saving || copying} onClick={saveAs}>
+            <Icon name="branch" size={12} /> {copying ? "另存中…" : readOnly ? "复制到新版本" : "另存为"}
           </button>
 
           <button
             type="button"
             className="rvs-btn rvs-btn-sm rvs-btn-primary"
-            disabled={exporting !== null}
+            disabled={Boolean(doc.meta.draftOnly) || exporting !== null}
             title="使用 Typst 编译并导出高清 PDF"
             onClick={() => void exportFile("pdf")}
           >
@@ -186,7 +195,7 @@ export function EditorPane({ onCreateVersion }: { onCreateVersion: () => void })
           <button
             type="button"
             className="rvs-btn rvs-btn-sm"
-            disabled={exporting !== null}
+            disabled={Boolean(doc.meta.draftOnly) || exporting !== null}
             title="导出完整 .typ 工程包（源码 + style.typ + 开源字体）"
             onClick={() => void exportFile("bundle")}
           >
@@ -196,6 +205,13 @@ export function EditorPane({ onCreateVersion }: { onCreateVersion: () => void })
         </div>
       </div>
 
+      {draftConflict && (
+        <div className="rvs-banner rvs-banner-warn" role="alert">
+          <Icon name="warn" size={14} />
+          <span>正式修订已更新。可用「另存为」保留当前草稿。</span>
+        </div>
+      )}
+
       {guard && (
         <div className="rvs-banner rvs-banner-warn">
           <Icon name="shieldAlert" size={14} />
@@ -203,7 +219,7 @@ export function EditorPane({ onCreateVersion }: { onCreateVersion: () => void })
         </div>
       )}
 
-      {report && !report.ok && editMode === "cards" && report.diagnostics.length > 0 && (
+      {report && !report.ok && showCards && report.diagnostics.length > 0 && (
         <div className="rvs-banner rvs-banner-err" role="alert">
           <Icon name="warn" size={14} />
           <span style={{ flex: 1, minWidth: 0 }}>
@@ -225,15 +241,16 @@ export function EditorPane({ onCreateVersion }: { onCreateVersion: () => void })
       )}
 
       {/* Full-height independent scrollable editor column */}
-      {editMode === "cards" ? (
+      {showCards ? (
         <CardEditor
           code={doc.code}
           onChange={setCode}
           experiences={workspace?.experiences ?? []}
           bullets={workspace?.bullets ?? []}
+          commitImmediately={copying}
         />
       ) : (
-        <SourceEditor ref={sourceRef} code={doc.code} onChange={setCode} diagnostics={report?.diagnostics ?? []} />
+        <SourceEditor ref={sourceRef} code={doc.code} onChange={setCode} diagnostics={report?.diagnostics ?? []} readOnly={readOnly} />
       )}
     </div>
   );
