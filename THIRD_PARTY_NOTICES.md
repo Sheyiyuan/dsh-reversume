@@ -54,7 +54,7 @@
 | `@myriaddreamin/typst-ts-node-compiler`（含平台二进制 `@myriaddreamin/typst-ts-node-compiler-linux-x64-gnu`） | `^0.7.0-rc2` (`0.7.0`) | Host 外部运行时依赖 | <https://github.com/Myriad-Dreamin/typst.ts> | `Apache-2.0` | `Copyright 2023-2025 Myriad-Dreamin` |
 | `lucide-react` | `^0.564.0` (`0.564.0`) | Web 前端按需打包进 `lib/client.js` | <https://github.com/lucide-icons/lucide> | `ISC`（Feather 衍生部分为 `MIT`） | `Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2026 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2026.` |
 | `zod` | `^3.24.2` (`3.25.76`) | Host 外部运行时依赖 | <https://github.com/colinhacks/zod> | `MIT` | `Copyright (c) 2025 Colin McDonnell` |
-| `unpdf` | `^0.12.1` (`0.12.2`) | Host 外部运行时依赖（内部封装 Mozilla `pdf.js`，`Apache-2.0`） | <https://github.com/unjs/unpdf> | `MIT` | `Copyright (c) 2023-PRESENT Johann Schopplich` |
+| `unpdf` | `^2.2.3` (`2.2.3`) | Host 外部运行时依赖（内置 Mozilla `pdf.js`，`Apache-2.0`） | <https://github.com/unjs/unpdf> | `MIT` | `Copyright (c) 2023-PRESENT Johann Schopplich` |
 | `mammoth` | `^1.8.0` (`1.13.0`) | Host 外部运行时依赖 | <https://github.com/mwilliamson/mammoth.js> | `BSD-2-Clause` | `Copyright (c) 2013, Michael Williamson` |
 | `fflate` | `^0.8.2` (`0.8.2`) | Host 外部运行时依赖 | <https://github.com/101arrowz/fflate> | `MIT` | `Copyright (c) 2023 Arjun Barrett` |
 
