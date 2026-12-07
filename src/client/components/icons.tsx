@@ -386,36 +386,32 @@ export function SectionVectorIcon({ section, size = 14 }: { section?: string; si
   return <Comp size={size} strokeWidth={1.65} className="rvs-icon" aria-hidden="true" />;
 }
 
-/**
- * Reversume brand mark: crisp geometric A4 sheet with reverse-target alignment lines,
- * rendered strictly in `currentColor` at 1.5px stroke for DSH sidebar & header slots.
- */
+/** Reversume's folded CV mark, using the surrounding UI's color. */
 export function ReversumeArtwork({ size = 18, className }: { size?: number; className?: string }) {
   return (
     <svg
       width={size}
       height={size}
-      viewBox="0 0 20 20"
+      viewBox="0 0 24 24"
       fill="none"
       className={className ? `rvs-icon ${className}` : "rvs-icon"}
       aria-hidden="true"
     >
-      <rect x="3.25" y="2.25" width="11.5" height="15.5" rx="1.75" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M6.25 6.25h5.5M6.25 9.25h5.5M6.25 12.25h3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      <circle
-        cx="14.5"
-        cy="14.5"
-        r="3.5"
-        fill="var(--dsw-alias-bg-base, #ffffff)"
-        stroke="currentColor"
-        strokeWidth="1.5"
-      />
-      <path
-        d="M13.3 14.5h2.4M14.5 13.3v2.4"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-      />
+      <g stroke="currentColor" strokeLinecap="round" strokeLinejoin="round">
+        <path
+          d="M9.8 2.25H3.1a.75.75 0 0 0-.75.75v18a.75.75 0 0 0 .75.75h13.4a.75.75 0 0 0 .75-.75V9.5"
+          strokeWidth="1.5"
+        />
+        <path
+          d="m 17.360727,17.108131 c 1.909688,-3.068166 4.33564,-10.1115916 4.33564,-12.5115916 0,-2.3999996 -2.657872,-3.581401 -6.157872,-0.081401"
+          strokeWidth="1.75"
+        />
+        <path
+          d="M8.8 12.65a2.25 2.25 0 1 0 0 3.85m2.15-4.6 1.75 5.15 1.75-5.15"
+          strokeWidth="1.35"
+        />
+      </g>
+      <path d="m 11.612456,1.5579585 v 6.1634948 h 6.274222 z" fill="currentColor" />
     </svg>
   );
 }

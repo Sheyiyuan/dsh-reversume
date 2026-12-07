@@ -1,15 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg"
      width="1200" height="380" viewBox="0 0 1200 380"
-     role="img" aria-labelledby="hero-title hero-desc">
+     xml:lang="zh-CN" role="img" aria-labelledby="hero-title hero-desc">
   <title id="hero-title">dsh-reversume（逆向简历）— DeepSeek Harness 求职简历工作台插件</title>
-  <desc id="hero-desc">基于 Typst 编译器硬门禁、双档经历库、练兵池与保护池分流策略及三大求职专家 Copilot 的 DSH Web 求职简历工作台。</desc>
+  <desc id="hero-desc">面向 DSH Web 和桌面版的求职简历工作台，提供 Typst 编译器硬门禁、双档经历库、练兵池与保护池分流策略及三大求职专家 Copilot。</desc>
 
   <defs>
     <clipPath id="canvas-clip">
-      <rect x="0" y="0" width="1200" height="380" rx="20"/>
+      <rect x="0" y="0" width="1200" height="380" rx="10"/>
     </clipPath>
     <clipPath id="a4-clip">
-      <rect x="0" y="0" width="290" height="278" rx="8"/>
+      <rect x="0" y="0" width="290" height="278" rx="2"/>
     </clipPath>
   </defs>
 
@@ -25,51 +25,47 @@
     <rect x="0" y="0" width="1200" height="4" fill="#4176e6"/>
 
     <!-- LEFT: Identity & Value -->
-    <g id="title-block" transform="translate(52 46)">
-      <!-- Eyebrow pill -->
-      <rect x="0" y="0" width="308" height="34" rx="8" fill="#e4edfd" stroke="#bfd4fa" stroke-width="1"/>
-      <circle cx="18" cy="17" r="4.5" fill="#4176e6"/>
-      <text x="32" y="23" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#1e5a85" letter-spacing="0.4">DSH WEB PLUGIN · TYPST STUDIO</text>
+    <g id="title-block" transform="translate(52 44)">
+      <text x="0" y="14" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#1e5a85" letter-spacing="0.6">DEEPSEEK HARNESS · WEB + DESKTOP</text>
 
-      <!-- Project Name -->
-      <text x="0" y="102" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="54" font-weight="800" fill="#0f1115" letter-spacing="-1">dsh-reversume</text>
-      <text x="392" y="100" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="30" font-weight="700" fill="#1e5a85">逆向简历</text>
+      <!-- Project mark and name -->
+      <g id="brand-mark" transform="translate(0 48) scale(3.2)" color="#4176e6" aria-hidden="true">
+        <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9.8 2.25H3.1a.75.75 0 0 0-.75.75v18a.75.75 0 0 0 .75.75h13.4a.75.75 0 0 0 .75-.75V9.5" stroke-width="1.5"/>
+          <path d="m 17.360727,17.108131 c 1.909688,-3.068166 4.33564,-10.1115916 4.33564,-12.5115916 0,-2.3999996 -2.657872,-3.581401 -6.157872,-0.081401" stroke-width="1.75"/>
+          <path d="M8.8 12.65a2.25 2.25 0 1 0 0 3.85m2.15-4.6 1.75 5.15 1.75-5.15" stroke-width="1.35"/>
+        </g>
+        <path d="m 11.612456,1.5579585 v 6.1634948 h 6.274222 z" fill="currentColor"/>
+      </g>
+      <text x="94" y="83" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="60" font-weight="800" fill="#0f1115" letter-spacing="-1.5">dsh-reversume</text>
+      <text x="94" y="137" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="44" font-weight="700" fill="#1e5a85">逆向简历</text>
 
       <!-- Concrete plain-language value -->
-      <text x="0" y="150" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="22" font-weight="500" fill="#374151">从目标 JD 逆向拆解、审讯式深挖真实经历，</text>
-      <text x="0" y="182" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="22" font-weight="500" fill="#374151">到 Typst 编译器硬门禁收敛严格单页 A4 简历。</text>
+      <text x="0" y="193" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="23" font-weight="500" fill="#374151">从目标 JD 逆向拆解、审讯式深挖真实经历，</text>
+      <text x="0" y="226" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="23" font-weight="500" fill="#374151">到 Typst 编译器硬门禁收敛严格单页 A4 简历。</text>
 
-      <!-- Three capability tokens -->
-      <g transform="translate(0 216)">
-        <rect x="0" y="0" width="186" height="40" rx="8" fill="#ffffff" stroke="#d8dce3" stroke-width="1.25"/>
-        <circle cx="18" cy="20" r="5" fill="#16a34a"/>
-        <text x="32" y="26" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="600" fill="#0f1115">Typst 硬门禁</text>
-
-        <rect x="200" y="0" width="188" height="40" rx="8" fill="#ffffff" stroke="#d8dce3" stroke-width="1.25"/>
-        <circle cx="218" cy="20" r="5" fill="#4176e6"/>
-        <text x="232" y="26" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="600" fill="#0f1115">双档经历库 XP</text>
-
-        <rect x="402" y="0" width="174" height="40" rx="8" fill="#ffffff" stroke="#d8dce3" stroke-width="1.25"/>
-        <circle cx="420" cy="20" r="5" fill="#dd8629"/>
-        <text x="434" y="26" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="18" font-weight="600" fill="#0f1115">三专家 Copilot</text>
+      <!-- Core capabilities -->
+      <g transform="translate(0 260)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif"
+         font-size="18" font-weight="600" fill="#0f1115">
+        <path d="M0 0H550 M147 16V36 M336 16V36" fill="none" stroke="#cfd5de"/>
+        <text x="0" y="32">Typst 硬门禁</text>
+        <text x="171" y="32">双档经历库 XP</text>
+        <text x="360" y="32">三专家 Copilot</text>
       </g>
-
-      <!-- Subtle metadata line -->
-      <text x="0" y="294" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#61666b">AGPL-3.0-or-later  ·  Bundled CJK/Latin Fonts  ·  1-Page Gate (85%–95%)</text>
     </g>
 
     <!-- RIGHT: Native Typst A4 Specimen + Compiler Gate & Fullness Meter -->
     <g id="project-proof" transform="translate(692 32)">
       <!-- Crop marks around A4 specimen -->
       <g stroke="#9ca3af" stroke-width="1.25" fill="none">
-        <path d="M 10 2 L 10 12 M 2 10 L 12 10"/>
-        <path d="M 314 2 L 314 12 M 312 10 L 322 10"/>
-        <path d="M 10 302 L 10 312 M 2 304 L 12 304"/>
-        <path d="M 314 302 L 314 312 M 312 304 L 322 304"/>
+        <path d="M 2 10 H 10 V 2"/>
+        <path d="M 314 2 V 10 H 322"/>
+        <path d="M 2 302 H 10 V 310"/>
+        <path d="M 314 310 V 302 H 322"/>
       </g>
 
       <!-- Soft elevation backdrop for A4 paper -->
-      <rect x="21" y="21" width="290" height="278" rx="8" fill="#0f1115" fill-opacity="0.06"/>
+      <rect x="21" y="21" width="290" height="278" rx="2" fill="#0f1115" fill-opacity="0.06"/>
 
       <!-- A4 Typst Sheet -->
       <g transform="translate(17 17)" clip-path="url(#a4-clip)">
@@ -110,41 +106,35 @@
         <rect x="20" y="255" width="76" height="7" rx="3" fill="#1e5a85" fill-opacity="0.28"/>
         <rect x="102" y="255" width="156" height="7" rx="3" fill="#e5e7eb"/>
       </g>
-      <rect x="17" y="17" width="290" height="278" rx="8" fill="none" stroke="#cfd5de" stroke-width="1.25"/>
+      <rect x="17" y="17" width="290" height="278" rx="2" fill="none" stroke="#cfd5de" stroke-width="1.25"/>
 
-      <!-- Right Telemetry Column (Gate + Fullness + Pool) -->
-      <g transform="translate(324 17)">
-        <!-- Card 1: Typst Compiler Gate -->
-        <rect x="0" y="0" width="148" height="86" rx="10" fill="#ffffff" stroke="#d8dce3" stroke-width="1.25"/>
-        <rect x="12" y="12" width="124" height="24" rx="6" fill="#dcfce7"/>
-        <circle cx="24" cy="24" r="4" fill="#16a34a"/>
-        <text x="34" y="29" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700" fill="#15803d">GATE PASS</text>
-        <text x="12" y="57" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="16" font-weight="700" fill="#0f1115">编译 0 报错</text>
-        <text x="12" y="75" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" fill="#61666b">1 page · A4</text>
+      <!-- Preview status -->
+      <g transform="translate(334 17)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif">
+        <path d="M0 89H138 M0 188H138" fill="none" stroke="#cfd5de"/>
 
-        <!-- Card 2: Golden Fullness Meter -->
-        <rect x="0" y="98" width="148" height="86" rx="10" fill="#ffffff" stroke="#d8dce3" stroke-width="1.25"/>
-        <text x="12" y="122" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="15" font-weight="600" fill="#61666b">单页饱满度</text>
-        <text x="12" y="150" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="800" fill="#1e5a85">91%</text>
-        <text x="68" y="149" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14" font-weight="600" fill="#16a34a">黄金区间</text>
-        <!-- Fullness bar -->
-        <rect x="12" y="162" width="124" height="8" rx="4" fill="#ebeef2"/>
-        <rect x="12" y="162" width="112" height="8" rx="4" fill="#4176e6"/>
-        <!-- 85%-95% ticks -->
-        <line x1="117" y1="159" x2="117" y2="173" stroke="#16a34a" stroke-width="1.5"/>
+        <circle cx="4" cy="14" r="3.5" fill="#16a34a"/>
+        <text x="15" y="19" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700" fill="#166534">GATE PASS</text>
+        <text x="0" y="50" font-size="21" font-weight="700" fill="#0f1115">编译 0 报错</text>
+        <text x="0" y="71" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" fill="#61666b">1 page · A4</text>
 
-        <!-- Card 3: Dual Pool Status -->
-        <rect x="0" y="196" width="148" height="82" rx="10" fill="#ffffff" stroke="#d8dce3" stroke-width="1.25"/>
-        <text x="12" y="220" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="15" font-weight="600" fill="#61666b">JD 策略分池</text>
-        <rect x="12" y="230" width="58" height="22" rx="5" fill="#e4edfd"/>
-        <text x="41" y="246" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="13" font-weight="700" fill="#1e5a85">练兵池</text>
-        <rect x="76" y="230" width="60" height="22" rx="5" fill="#fef3c7"/>
-        <text x="106" y="246" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="13" font-weight="700" fill="#b45309">保护池</text>
-        <text x="12" y="269" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#61666b">practice → protected</text>
+        <text x="0" y="114" font-size="15" font-weight="600" fill="#61666b">单页饱满度</text>
+        <text x="0" y="145" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="30" font-weight="800" fill="#1e5a85">91%</text>
+        <text x="138" y="144" text-anchor="end" font-size="14" font-weight="600" fill="#166534">黄金区间</text>
+        <rect x="0" y="156" width="138" height="5" fill="#d8dce3"/>
+        <rect x="0" y="156" width="125.58" height="5" fill="#4176e6"/>
+        <path d="M117.3 153V164 M131.1 153V164" stroke="#15803d" stroke-width="1.25"/>
+        <text x="138" y="177" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#61666b">85%–95%</text>
+
+        <text x="0" y="216" font-size="15" font-weight="600" fill="#61666b">JD 策略分池</text>
+        <circle cx="4" cy="240" r="3.5" fill="#4176e6"/>
+        <text x="14" y="245" font-size="14" font-weight="700" fill="#1e5a85">练兵池</text>
+        <circle cx="82" cy="240" r="3.5" fill="#dd8629"/>
+        <text x="92" y="245" font-size="14" font-weight="700" fill="#92400e">保护池</text>
+        <text x="0" y="268" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#61666b">practice / protected</text>
       </g>
     </g>
   </g>
 
   <!-- Crisp outer hairline border -->
-  <rect x="0.75" y="0.75" width="1198.5" height="378.5" rx="20" fill="none" stroke="#d8dce3" stroke-width="1.5"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="378.5" rx="9.25" fill="none" stroke="#d8dce3" stroke-width="1.5"/>
 </svg>

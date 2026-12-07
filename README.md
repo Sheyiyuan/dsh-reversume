@@ -1,21 +1,25 @@
 <p align="center">
-  <img src="./assets/readme/hero.svg" width="100%" alt="dsh-reversume（逆向简历）— 基于 Typst 编译器硬门禁、双档经历库与三大求职专家 Copilot 的 DeepSeek Harness Web 求职简历工作台插件">
+  <img src="./assets/readme/hero.svg" width="100%" alt="dsh-reversume（逆向简历）项目横幅，展示回转折角 CV 图标和通过 Typst 编译检查的单页 A4 简历预览">
 </p>
 
 <p align="center">
-  <a href="https://blog.sheyiyuan.com/posts/how-to-get-better-resume-by-ai/">配套方法论指南</a> ·
-  <a href="https://www.npmjs.com/package/dsh-reversume">npm</a> ·
-  <a href="#快速开始">快速开始</a> ·
-  <a href="#逆向闭环工作流">闭环工作流</a> ·
-  <a href="#核心能力">核心能力</a> ·
-  <a href="#三大内置求职专家">求职专家</a> ·
-  <a href="#隐私与数据安全">隐私说明</a> ·
-  <a href="#致谢与开源协议">致谢与协议</a>
+  <a href="https://www.npmjs.com/package/dsh-reversume"><img src="https://img.shields.io/npm/v/dsh-reversume?style=flat-square&amp;color=1E5A85" alt="npm 发布版本"></a>
+  <a href="#通过-npm-安装"><img src="https://img.shields.io/badge/DSH-Web%20%2B%20Desktop-1E5A85?style=flat-square" alt="支持 DeepSeek Harness Web 和桌面版"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-596171?style=flat-square" alt="许可证 AGPL-3.0-or-later"></a>
 </p>
 
-**dsh-reversume（逆向简历）** 是面向 **DeepSeek Harness (DSH) Web** 的求职简历工作台插件。它以真实目标 JD 为起点，通过**分池求职策略**、**双档经历库（XP Lib）**、**内嵌三大求职专家 Copilot 侧栏**与 **Typst 编译器硬门禁**，把「查 JD → 挖真实经历 → 严控单页 A4 排版」做成一体化闭环，杜绝 AI 幻觉捏造与排版失控。
+**dsh-reversume（逆向简历）** 是面向 **DeepSeek Harness (DSH) Web 和桌面版**的求职简历工作台插件。它以真实目标 JD 为起点，通过**分池求职策略**、**双档经历库（XP Lib）**、**内嵌三大求职专家 Copilot 侧栏**与 **Typst 编译器硬门禁**，把「查 JD → 挖真实经历 → 严控单页 A4 排版」做成一体化闭环，杜绝 AI 幻觉捏造与排版失控。
 
 > **配套方法论与食用指南**：首次使用建议先阅读配套博客 [《简历的「逆向工程」：没实习没项目，如何用 AI 倒逼自己拿到第一份 Offer》](https://blog.sheyiyuan.com/posts/how-to-get-better-resume-by-ai/)，了解「JD 逆向拆解 → 练兵池 / 保护池分流 → 审讯式深挖 → 10 分钟面试复盘飞轮」的完整思路，再在本工作台中一键落地。
+
+## 目录
+
+- [逆向闭环工作流](#逆向闭环工作流)
+- [核心能力](#核心能力)
+- [三大内置求职专家](#三大内置求职专家)
+- [快速开始](#快速开始)
+- [隐私与数据安全](#隐私与数据安全)
+- [致谢与开源协议](#致谢与开源协议)
 
 ---
 
@@ -61,20 +65,37 @@
 
 ## 快速开始
 
-### 方式一：通过 npm 安装到 DSH Web（推荐）
+### 通过 npm 安装
+
+使用 `dsh web` 启动的 Web 版时，安装到 `web` profile。
 
 ```bash
 dsh plugin --profile web add dsh-reversume
 ```
 
-升级或卸载插件：
+桌面版首次启动会初始化 `desktop` profile。完全退出桌面应用后，用桌面版提供的 `dsh` 安装，再重开应用。[DSH 桌面版命令说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md#bundled-command-runtime)
+
+```bash
+dsh plugin --profile desktop add dsh-reversume
+```
+
+升级或卸载时选择实际使用的 profile。下面以 Web 为例。
 
 ```bash
 dsh plugin --profile web up dsh-reversume
 dsh plugin --profile web remove dsh-reversume
 ```
 
-### 方式二：从本地源码构建与挂载（开发模式）
+#### 恢复旧版桌面安装
+
+如果插件页已经列出 `dsh-reversume` 但开关处于关闭状态，可以直接启用。若旧版安装因 `ERR_PNPM_IGNORED_BUILDS` 中断且页面找不到插件，检查 `$DSH_HOME/profiles/desktop/pnpm-workspace.yaml`。对于报告中的 `canvas@2.11.2`，可把该包在 `allowBuilds` 中的未决值改为 `false`。然后完全退出桌面应用，用其自带的 `dsh` 先移除残留的 `dsh-reversume` 依赖，再重新安装。[pnpm 构建设置](https://pnpm.io/settings/build#allowbuilds)
+
+```bash
+dsh plugin --profile desktop remove dsh-reversume
+dsh plugin --profile desktop add dsh-reversume
+```
+
+### 从本地源码构建与挂载
 
 ```bash
 pnpm install
@@ -84,6 +105,8 @@ pnpm test
 
 dsh plugin --profile web add link:/path/to/dsh-reversume
 ```
+
+挂载到桌面版时改用 `--profile desktop` 和桌面版提供的命令。
 
 <details>
 <summary>查看内置 Agent 工具与仓库结构</summary>
