@@ -15,6 +15,7 @@ import {
 } from '../shared/schema.js';
 import type {
   ImportMode,
+  ImportSelection,
   ReversumeHostServices,
   WorkspaceStoreContract,
 } from '../shared/api-types.js';
@@ -412,6 +413,16 @@ export function createReversumeToolDefinitions(
           type: 'boolean',
           description: 'When true, extracts and parses candidate items without mutating .reversume/.',
         },
+        selection: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['experienceIds', 'bulletIds'],
+          properties: {
+            experienceIds: { type: 'array', items: { type: 'string' } },
+            bulletIds: { type: 'array', items: { type: 'string' } },
+          },
+          description: 'For merge or replace, IDs of experiences and STAR bullets the user confirmed in the preview. Include the parent experience for each selected bullet.',
+        },
         cwd: {
           type: 'string',
           description: 'Optional workspace directory override.',
@@ -445,7 +456,11 @@ export function createReversumeToolDefinitions(
             : resolve(store.workspaceDir, rawFilePath)
           : undefined;
 
-      const modeArg = asTrimmedString(args.mode) as ImportMode | undefined;
+      const mode = asTrimmedString(args.mode);
+      if (mode !== undefined && mode !== 'merge' && mode !== 'replace' && mode !== 'snapshot') {
+        throw new Error(`Unsupported reversume_import_doc mode: "${mode}"`);
+      }
+      const modeArg: ImportMode | undefined = mode;
       const dryRun = args.dryRun === true || modeArg === undefined;
 
       if (dryRun) {
@@ -466,18 +481,19 @@ export function createReversumeToolDefinitions(
           bullets: preview.bullets,
           rawTextPreview: preview.rawText.slice(0, 2000),
           warnings: preview.warnings,
+          issues: preview.issues,
           nextStepHint:
-            '请用 ask_user_question 让用户确认导入方式：增量合并 (merge, Recommended) / 仅存快照 (snapshot) / 清空重建 (replace)，随后携带 mode 再次调用 reversume_import_doc。',
+            '请先让用户核对解析问题和各条经历及要点，再确认导入方式。增量合并或清空重建时，携带 mode 与 selection 提交已确认的条目 ID。仅保存整份快照时，使用 mode: "snapshot"。',
         };
       }
 
-      store.ensureInitialized({ seedStarter: false });
       const applied = await services.importer.importIntoStore(store, {
         ...(resolvedFilePath !== undefined ? { filePath: resolvedFilePath } : {}),
         ...(fileName !== undefined ? { fileName } : {}),
         ...(rawText !== undefined ? { rawText } : {}),
         mode: modeArg,
         dryRun: false,
+        selection: args.selection as ImportSelection | undefined,
       });
 
       return {
@@ -493,6 +509,7 @@ export function createReversumeToolDefinitions(
         totalBullets: applied.totalBullets,
         ...(applied.snapshotVersion !== undefined ? { snapshotVersion: applied.snapshotVersion } : {}),
         warnings: applied.warnings,
+        issues: applied.issues,
       };
     },
   };

@@ -46,7 +46,7 @@
 ### 2. 三栏全高工作台与实时 A4 预览（Reversume Studio）
 
 - **双模式编辑 + CSS 化排版调节**：支持零基础卡片快编（自动切分 `== 模块` 与 `#cventry` 卡片）与 `.typ` 源码模式；通过顶部排版浮层直接调节字号、行距、页边距、主题色与一键 `#redact` 隐私脱敏，毫秒级刷新 SVG 预览并实时提示单页饱满度。
-- **双档经历库（XP Lib）与版本矩阵**：支持拖拽导入 `.pdf` / `.docx` / `.md` 历史简历（`merge` / `replace` / `snapshot`），分层沉淀原始经历背景（`experience`）与 STAR 量化要点（`bullet`）。
+- **双档经历库（XP Lib）与版本矩阵**：拖拽 `.pdf` / `.docx` / `.md` 后先预览，核对并勾选经历和 STAR 要点，再选择合并、重建或另存快照。自动提取的要点在经历库中仍需核实。
 - **开箱即用多格式导出**：一键导出高清 PDF，或打包导出独立 `.typ` 工程压缩包（内置全套开源中英文字体，离线可复现编译）。
 
 ---
@@ -107,6 +107,10 @@ dsh plugin --profile web add link:/path/to/dsh-reversume
 ```
 
 挂载到桌面版时改用 `--profile desktop` 和桌面版提供的命令。
+
+### 导入自定义排版简历
+
+PDF 导入适用于常规单栏排版，带自定义章节、续行或多栏的文件请先核对预览。也可以上传 Markdown，或通过 `reversume_import_doc` 的 `rawText` 传入 Markdown。使用「教育背景」「项目经历」「工作经历」「技能与证书」等章节标题，把职位与完整日期放在同一条经历标题行。预览使用 `dryRun: true`，确认后再合并或重建。
 
 <details>
 <summary>查看内置 Agent 工具与仓库结构</summary>

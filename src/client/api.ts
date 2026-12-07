@@ -6,8 +6,8 @@ import {
   type DeleteJDResponse,
   type DeleteVersionResponse,
   type DeleteXpLibResponse,
+  type ImportDocumentRequest,
   type ImportDocumentResponse,
-  type ImportMode,
   type InitWorkspaceRequest,
   type SaveApplicationRequest,
   type SaveApplicationResponse,
@@ -92,7 +92,7 @@ export function createApi(cwd: string | undefined) {
       sendJson<UpsertXpLibResponse>("POST", "/xplib/upsert", { ...req, cwd: c }),
     deleteXp: (ids: string[], cascadeBullets = true) =>
       sendJson<DeleteXpLibResponse>("POST", "/xplib/delete", { cwd: c, ids, cascadeBullets }),
-    importDoc: (req: { fileName: string; contentBase64?: string; rawText?: string; mode?: ImportMode; dryRun?: boolean }) =>
+    importDoc: (req: Omit<ImportDocumentRequest, "cwd">) =>
       sendJson<ImportDocumentResponse>("POST", "/import", { ...req, cwd: c }),
     saveJD: (jd: SaveJDRequest["jd"]) => sendJson<SaveJDResponse>("POST", "/jds/save", { cwd: c, jd }),
     deleteJD: (id: string) => sendJson<DeleteJDResponse>("POST", "/jds/delete", { cwd: c, id }),

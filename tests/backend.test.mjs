@@ -176,6 +176,8 @@ test("DocumentImporter extracts dynamically compiled PDF fixture into two-tier X
     assert.ok(mergeRes.rawText.includes(STARTER_PERSONA.school));
     assert.ok(mergeRes.experiences.length >= 6, `Expected >= 6 experiences, got ${mergeRes.experiences.length}`);
     assert.ok(mergeRes.bullets.length >= 6, `Expected >= 6 STAR bullets, got ${mergeRes.bullets.length}`);
+    assert.ok(mergeRes.experiences.some((entry) => /^2025\.10\s*-\s*2026\.05$/.test(entry.period)));
+    assert.ok(mergeRes.bullets.every((bullet) => !bullet.verified));
 
     const profile = store.readProfile();
     assert.equal(profile.name, STARTER_PERSONA.name);
@@ -201,6 +203,138 @@ test("DocumentImporter extracts dynamically compiled PDF fixture into two-tier X
     assert.ok(savedSnap);
     const snapCompile = await services.typstEngine.compile(savedSnap.typstCode);
     assert.equal(snapCompile.ok, true, `Snapshot .typ should compile cleanly: ${JSON.stringify(snapCompile.diagnostics)}`);
+
+    // Custom layouts can use plain section headings and separate unnumbered notes.
+    const custom = await services.typstEngine.compile([
+      '#import "style.typ": *',
+      "#show: style",
+      "= 示例用户",
+      "#text[项目经历]",
+      "",
+      "#cventry(tl: [数据项目], tr: [2026.11])[",
+      "- 收集数据并生成报表。",
+      "]",
+      "#text[内容与运营]",
+      "",
+      "#cventry(tl: [视频项目], tm: [运营], tr: [2026.11 – 2028.12])[",
+      "- 撰写运营分析。",
+      "]",
+      "#text[独立说明保留在经历中。]",
+      "",
+      "#text[技能与证书]",
+      "",
+      "- 计算机二级",
+    ].join("\n"));
+    assert.ok(custom.ok && custom.pdfBytes);
+    const customPreview = await services.importer.extractAndParse({ fileName: "custom.pdf", buffer: custom.pdfBytes });
+    assert.equal(customPreview.experiences.find((entry) => entry.title === "数据项目")?.period, "2026.11");
+    const video = customPreview.experiences.find((entry) => entry.title === "视频项目");
+    assert.ok(video);
+    assert.equal(video.period, "2026.11 – 2028.12");
+    assert.equal(video.role, "运营");
+    assert.equal(video.summary, "独立说明保留在经历中。");
+    assert.ok(customPreview.bullets.some((bullet) => bullet.expId === video.id && bullet.typstSpec.includes("撰写运营分析")));
+    assert.ok(customPreview.experiences.some((entry) => entry.section === "skill"));
+    assert.ok(customPreview.bullets.every((bullet) => !/内容与运营|技能与证书|独立说明/.test(bullet.typstSpec)));
+  } finally {
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});
+
+test("import preserves full dates, independent notes and reviewed record selections", async () => {
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), "reversume-import-selection-"));
+  try {
+    const { importer, resolveWorkspace, typstEngine } = createReversumeServices(PACKAGE_ROOT);
+    const store = resolveWorkspace(tmpWs);
+    const rawText = [
+      "# 示例用户",
+      "教育背景",
+      "示例大学\t电气工程（本科）\t2024.09 – 2028.12",
+      "项目经历",
+      "2026.2 数据项目\t2026.11",
+      "- 收集数据并生成报表。",
+      "内容与运营",
+      "视频项目  运营  2026.11 –",
+      "2028.12",
+      "- 整理数据并撰写运营分析。",
+      "- 待删的第二条要点。使用 Python。",
+      "独立说明保留在经历中。",
+      "技能与证书",
+      "- 计算机二级",
+      "## 自定义栏目",
+      "其他条目",
+      "2028.12\t日期在左的项目\t撰稿",
+    ].join("\n");
+    const source = { fileName: "resume.md", rawText };
+    const preview = await importer.importIntoStore(store, { ...source, dryRun: true });
+    assert.equal(store.isInitialized(), false);
+    assert.deepEqual(preview, JSON.parse(JSON.stringify(preview)));
+    const dataProject = preview.experiences.find((entry) => entry.title === "2026.2 数据项目");
+    assert.ok(dataProject);
+    assert.equal(dataProject.period, "2026.11");
+    assert.equal(dataProject.role, "");
+    const video = preview.experiences.find((entry) => entry.title === "视频项目");
+    assert.ok(video);
+    assert.equal(video.section, "other");
+    assert.equal(video.role, "运营");
+    assert.equal(video.period, "2026.11 – 2028.12");
+    assert.equal(video.summary, "独立说明保留在经历中。");
+    const [keep, discard] = preview.bullets.filter((bullet) => bullet.expId === video.id);
+    assert.ok(keep && discard);
+    assert.doesNotMatch(discard.typstSpec, /独立说明|技能与证书/);
+    assert.ok(preview.issues.some((issue) => issue.experienceId === video.id && issue.line === 12));
+    assert.ok(preview.issues.some((issue) => issue.message.includes("自定义栏目")));
+    assert.ok(preview.experiences.some((entry) => entry.section === "skill"));
+    assert.equal(preview.experiences.find((entry) => entry.title === "日期在左的项目")?.role, "撰稿");
+    assert.ok(preview.bullets.every((bullet) => !bullet.verified));
+
+    const selection = { experienceIds: [video.id], bulletIds: [keep.id] };
+    const merged = await importer.importIntoStore(store, { ...source, mode: "merge", selection });
+    assert.deepEqual(merged.experiences.map((entry) => entry.id), [video.id]);
+    assert.deepEqual(merged.bullets.map((bullet) => bullet.id), [keep.id]);
+    assert.ok(video.tags.includes("Python"));
+    assert.deepEqual(merged.experiences[0].tags, []);
+    assert.ok(!store.readProfile().school, "Excluded education should not fill personal profile fields");
+    assert.deepEqual(store.queryXpLib({ verifiedOnly: true }).bullets, []);
+    assert.doesNotMatch(store.queryXpLib().experiences[0].summary, /待删的第二条要点/);
+
+    store.upsertXpRecords([{ ...keep, verified: true }]);
+    const reapplied = await importer.importIntoStore(store, { ...source, mode: "merge", selection });
+    assert.equal(reapplied.bullets[0].verified, true);
+    assert.equal(store.queryXpLib({ verifiedOnly: true }).bullets[0].id, keep.id);
+
+    const before = store.getState();
+    await assert.rejects(
+      importer.importIntoStore(store, { ...source, mode: "replace", selection: { experienceIds: [dataProject.id], bulletIds: [keep.id] } }),
+      /要点所属的经历未选中/,
+    );
+    await assert.rejects(
+      importer.importIntoStore(store, { ...source, mode: "replace", rawText: "# 另一位用户\n无结构化经历" }),
+      /没有可替换的经历/,
+    );
+    await assert.rejects(
+      importer.importIntoStore(store, { ...source, mode: "replace", selection: { experienceIds: [], bulletIds: [] } }),
+      /没有可替换的经历/,
+    );
+    assert.deepEqual(store.getState(), before);
+
+    const snapshot = await importer.importIntoStore(store, { ...source, mode: "snapshot", selection });
+    assert.ok(snapshot.snapshotVersion);
+    const saved = store.readVersion(snapshot.snapshotVersion.id);
+    assert.ok(saved);
+    assert.match(saved.typstCode, /独立说明保留在经历中。/);
+    assert.match(saved.typstCode, /待删的第二条要点。/);
+    assert.equal(saved.typstCode.match(/整理数据并撰写运营分析/g)?.length, 1);
+
+    const original = await importer.importIntoStore(store, {
+      fileName: "original.md",
+      rawText: '# 另一位用户\n无法归类的内容 [**保留原样**] "$"',
+      mode: "snapshot",
+    });
+    const rawSnapshot = store.readVersion(original.snapshotVersion.id);
+    assert.match(rawSnapshot.typstCode, /提取原文/);
+    assert.match(rawSnapshot.typstCode, /无法归类的内容 \[\*\*保留原样\*\*\]/);
+    assert.equal((await typstEngine.compile(rawSnapshot.typstCode)).ok, true);
   } finally {
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }

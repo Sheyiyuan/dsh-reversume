@@ -619,6 +619,10 @@ async function createTestHostServices(workspaceDir) {
     },
     async importIntoStore(store, input) {
       const preview = await this.extractAndParse(input);
+      if (input.selection && input.mode === 'merge') {
+        preview.experiences = preview.experiences.filter((exp) => input.selection.experienceIds.includes(exp.id));
+        preview.bullets = preview.bullets.filter((item) => input.selection.bulletIds.includes(item.id));
+      }
       if (input.mode === 'merge') {
         if (preview.profilePatch) store.saveProfile(preview.profilePatch);
         const after = store.upsertXpRecords([...preview.experiences, ...preview.bullets]);
@@ -928,6 +932,7 @@ test('3. Model tools register in DSH ToolsService & manage Import, XP Lib, and J
     assert.equal(previewRes.ok, true);
     assert.equal(previewRes.dryRun, true);
     assert.ok(previewRes.extractedExperiencesCount >= 1);
+    assert.deepEqual(previewRes, JSON.parse(JSON.stringify(previewRes)));
     // Store must remain untouched after dryRun preview
     assert.equal(
       (await toolMap.get('reversume_xplib_query').execute({}, execCtx)).counts.experiences,
@@ -936,10 +941,16 @@ test('3. Model tools register in DSH ToolsService & manage Import, XP Lib, and J
 
     const mergeRes = await toolMap
       .get('reversume_import_doc')
-      .execute({ rawText: sampleMd, fileName: 'resume.md', mode: 'merge' }, execCtx);
+      .execute({
+        rawText: sampleMd,
+        fileName: 'resume.md',
+        mode: 'merge',
+        selection: { experienceIds: [previewRes.experiences[0].id], bulletIds: [] },
+      }, execCtx);
     assert.equal(mergeRes.ok, true);
     assert.equal(mergeRes.appliedMode, 'merge');
-    assert.ok(mergeRes.totalExperiences >= 1);
+    assert.equal(mergeRes.totalExperiences, 1);
+    assert.equal(mergeRes.totalBullets, 0);
 
     // 3c. Upsert verified STAR experience + bullet and filter via reversume_xplib_query
     const upsertRes = await toolMap.get('reversume_xplib_upsert').execute(

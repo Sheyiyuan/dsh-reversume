@@ -18,6 +18,17 @@ export const REVERSUME_API_BASE = "/dsh-reversume/api";
 
 export type ImportMode = "merge" | "replace" | "snapshot";
 
+export interface ImportSelection {
+  experienceIds: string[];
+  bulletIds: string[];
+}
+
+export interface ImportIssue {
+  message: string;
+  line: number;
+  experienceId?: string;
+}
+
 export interface ImportPreviewResult {
   fileName: string;
   format: "pdf" | "docx" | "markdown" | "text";
@@ -26,6 +37,7 @@ export interface ImportPreviewResult {
   experiences: ExperienceRecord[];
   bullets: BulletRecord[];
   warnings: string[];
+  issues?: ImportIssue[];
 }
 
 export interface ImportApplyResult extends ImportPreviewResult {
@@ -122,6 +134,8 @@ export interface ImportDocumentRequest {
   /** If omitted or `dryRun: true`, extracts & parses without mutating store */
   mode?: ImportMode;
   dryRun?: boolean;
+  /** Records confirmed from the preview for merge or replace. */
+  selection?: ImportSelection;
 }
 
 export interface ImportDocumentResponse {
@@ -335,6 +349,7 @@ export interface DocumentImporterContract {
       rawText?: string;
       mode?: ImportMode;
       dryRun?: boolean;
+      selection?: ImportSelection;
     },
   ): Promise<ImportApplyResult>;
   extractKeywordsFromJD(content: string): string[];

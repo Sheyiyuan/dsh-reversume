@@ -19,8 +19,10 @@ import { DEFAULT_VISUAL_CONFIG } from "../shared/schema.js";
 import type {
   DocumentImporterContract,
   ImportApplyResult,
+  ImportIssue,
   ImportMode,
   ImportPreviewResult,
+  ImportSelection,
   WorkspaceStoreContract,
 } from "../shared/api-types.js";
 
@@ -89,6 +91,7 @@ async function extractStructuredPdfText(data: Uint8Array): Promise<string> {
       }
 
       rows.sort((a, b) => b.y - a.y);
+      const leftEdge = items.reduce((left, item) => Math.min(left, item.x), Infinity);
 
       const pageLines: string[] = [];
       for (const row of rows) {
@@ -115,7 +118,9 @@ async function extractStructuredPdfText(data: Uint8Array): Promise<string> {
         }
         const trimmed = line.replace(/\s+\t\s+/g, "\t").trim();
         if (trimmed) {
-          pageLines.push(trimmed);
+          // Keep relative indentation so wrapped bullets can be distinguished from new paragraphs.
+          const indent = Math.max(0, Math.min(40, Math.round((row.cells[0].x - leftEdge) / 2)));
+          pageLines.push(`${" ".repeat(indent)}${trimmed}`);
         }
       }
 
@@ -141,14 +146,17 @@ const SECTION_HEADER_MAP: Array<{ re: RegExp; id: ResumeSectionId }> = [
   { re: /^(?:#{1,3}\s*|==\s*)?(?:学生工作|校园经历|社团经历|组织经历|校内经历|学生工作与竞赛获奖|campus|leadership)\s*$/i, id: "campus" },
   { re: /^(?:#{1,3}\s*|==\s*)?(?:获奖情况|荣誉奖项|竞赛获奖|荣誉与奖项|awards?|honors?)\s*$/i, id: "award" },
   { re: /^(?:#{1,3}\s*|==\s*)?(?:志愿活动|志愿服务|社会实践|公益活动|volunteer)\s*$/i, id: "volunteer" },
-  { re: /^(?:#{1,3}\s*|==\s*)?(?:专业技能|个人技能|技能特长|技术栈|skills?)\s*$/i, id: "skill" },
+  { re: /^(?:#{1,3}\s*|==\s*)?(?:专业技能|个人技能|技能特长|技术栈|技能与证书|skills?)\s*$/i, id: "skill" },
   { re: /^(?:#{1,3}\s*|==\s*)?(?:自我评价|个人总结|个人简介|summary|about\s+me)\s*$/i, id: "summary" },
+  { re: /^(?:内容与运营|其他经历|附加信息|other)$/i, id: "other" },
 ];
+
+const HEADING_MARKER_RE = /^(?:==+\s*(?:#fa\[[^\]]*\]\s*)?|#{1,6}\s+)/;
 
 function detectSectionHeader(line: string): ResumeSectionId | null {
   const cleaned = line
-    .replace(/^==+\s*(?:#fa\[[^\]]*\]\s*)?/, "")
-    .replace(/^#{1,4}\s*/, "")
+    .replace(HEADING_MARKER_RE, "")
+    .replace(/^#{1,4}\s*/, "")  // Markdown headings seen without a space in extracted text.
     .replace(/[\uE000-\uF8FF•·|]/g, "")
     .replace(/\t+/g, " ")
     .trim();
@@ -159,10 +167,40 @@ function detectSectionHeader(line: string): ResumeSectionId | null {
   return null;
 }
 
-const DATE_SPAN_RE =
-  /((?:19|20)\d{2}[./年-]\s*(?:0?\d|1[0-2])(?:\s*(?:[-–—~至到]\s*(?:(?:19|20)\d{2}[./年-]\s*(?:0?\d|1[0-2])|至今|现在|present|current))?)|(?:19|20)\d{2}\s*[-–—~至]\s*(?:19|20)\d{2})/i;
+const YEAR = String.raw`(?:19|20)\d{2}`;
+const YEAR_MONTH = String.raw`${YEAR}[./年-][ \t]*(?:1[0-2]|0?[1-9])(?!\d)月?`;
+const DATE_ENDPOINT = String.raw`(?:${YEAR_MONTH}|${YEAR}(?![\d./年]))`;
+const RANGE_SEPARATOR = "[-–—~～至到]";
+const OPEN_END = String.raw`(?:至今|现在|present\b|current\b)`;
+const DATE_SPAN_RE = new RegExp(
+  String.raw`(?<!\d)(?:${DATE_ENDPOINT}[ \t]*(?:${RANGE_SEPARATOR}[ \t]*(?:${DATE_ENDPOINT}|${OPEN_END})|${OPEN_END})|${YEAR_MONTH})`,
+  "i",
+);
+const RANGE_TAIL_RE = new RegExp(String.raw`^${RANGE_SEPARATOR}?[ \t]*(?:${DATE_ENDPOINT}|${OPEN_END})$`, "i");
+const RANGE_SEPARATOR_AT_END_RE = new RegExp(String.raw`${RANGE_SEPARATOR}$`);
+const RANGE_SEPARATOR_AT_START_RE = new RegExp(String.raw`^${RANGE_SEPARATOR}`);
+const MONTH_FRAGMENT_RE = new RegExp(String.raw`(?<!\d)${YEAR}[./年]\s*\d+`);
+const COLUMN_SEPARATOR_RE = /\t+| {2,}/;
 
-const BULLET_LINE_RE = /^(?:[•‣▪◦·*-]|\d+[.)、])\s*(.+)$/;
+const BULLET_LINE_RE = /^(?:[•‣▪◦·*-]|\d{1,3}[.)、])\s*(.+)$/;
+
+function findExperienceDate(line: string): { date: string; index: number } | null {
+  const columns = line.split(/(\t+| {2,})/);
+  let index = 0;
+  for (const column of columns) {
+    const match = DATE_SPAN_RE.exec(column);
+    if (columns.length > 1 && match?.index === 0) {
+      const remainder = column.slice(match[0].length).trim();
+      if (!remainder || RANGE_SEPARATOR_AT_START_RE.test(remainder)) {
+        const span = DATE_SPAN_RE.exec(line.slice(index));
+        if (span?.index === 0) return { date: span[0], index };
+      }
+    }
+    index += column.length;
+  }
+  const match = DATE_SPAN_RE.exec(line);
+  return match ? { date: match[0], index: match.index } : null;
+}
 
 function escapeTypstInline(text: string): string {
   return text
@@ -172,6 +210,7 @@ function escapeTypstInline(text: string): string {
     .replace(/#/g, "\\#")
     .replace(/</g, "\\<")
     .replace(/>/g, "\\>")
+    .replace(/[[\]]/g, "\\$&")
     .replace(/\*\*([^*]+)\*\*/g, "*$1*");
 }
 
@@ -230,7 +269,7 @@ function parseBulletToStarAndSpec(rawBullet: string): {
   const typstSpec = topic ? `*${escapeTypstInline(topic)}*：${escapedBody}` : escapedBody;
 
   return {
-    topic,
+    ...(topic !== undefined ? { topic } : {}),
     star,
     typstSpec,
     tags,
@@ -284,16 +323,19 @@ export function parseResumeStructuredText(rawText: string): {
   profilePatch: Partial<ResumeProfile>;
   experiences: ExperienceRecord[];
   bullets: BulletRecord[];
+  issues: ImportIssue[];
 } {
-  // Normalize single-line PDF extractions if bullet glyphs appear inline
-  const expanded = rawText
-    .replace(/\s+(?=[•‣▪]\s)/g, "\n")
-    .split(/\r?\n/)
-    .map((l) => l.replace(/[\uE000-\uF8FF]/g, "").trim())
-    .filter(Boolean);
+  // PDF fallback extraction can return several bullets on a single source line.
+  const expanded = rawText.split(/\r?\n/).flatMap((source, index) => {
+    const cleaned = source.replace(/[\uE000-\uF8FF]/g, "");
+    const indent = cleaned.length - cleaned.trimStart().length;
+    const parts = cleaned.trim().split(/[ \t]+(?=[•‣▪]\s)/g).filter(Boolean);
+    return parts.map((text) => ({ text, indent, lineNo: index + 1 }));
+  });
 
   const now = new Date().toISOString();
   const headerLines: string[] = [];
+  const issues: ImportIssue[] = [];
   let currentSection: ResumeSectionId | null = null;
 
   interface PendingEntry {
@@ -304,25 +346,35 @@ export function parseResumeStructuredText(rawText: string): {
     subtitle?: string;
     rawBullets: string[];
     extraSummaryLines: string[];
+    issues?: ImportIssue[];
   }
 
   const entries: PendingEntry[] = [];
   let activeEntry: PendingEntry | null = null;
-  let lastWasBullet = false;
+  let bulletIndent: number | null = null;
 
   const flushEntry = () => {
     if (activeEntry && (activeEntry.title || activeEntry.rawBullets.length > 0 || activeEntry.extraSummaryLines.length > 0)) {
       entries.push(activeEntry);
     }
     activeEntry = null;
-    lastWasBullet = false;
+    bulletIndent = null;
   };
 
-  for (const line of expanded) {
+  for (let index = 0; index < expanded.length; index++) {
+    const { text, indent, lineNo } = expanded[index];
+    let line = text;
     const sec = detectSectionHeader(line);
     if (sec) {
       flushEntry();
       currentSection = sec;
+      continue;
+    }
+
+    if (currentSection && !DATE_SPAN_RE.test(line) && HEADING_MARKER_RE.test(line)) {
+      flushEntry();
+      currentSection = "other";
+      issues.push({ line: lineNo, message: `未识别的章节标题「${line.replace(HEADING_MARKER_RE, "")}」，后续内容归入其他经历。` });
       continue;
     }
 
@@ -366,46 +418,66 @@ export function parseResumeStructuredText(rawText: string): {
         };
       }
       activeEntry.rawBullets.push(bulletMatch[1].trim());
-      lastWasBullet = true;
+      bulletIndent = indent;
       continue;
     }
 
-    // Check if line contains a date span -> starts a new Experience entry!
-    const dateMatch = DATE_SPAN_RE.exec(line);
+    const next = expanded[index + 1];
+    if (
+      next?.lineNo === lineNo + 1 && RANGE_TAIL_RE.test(next.text) &&
+      (RANGE_SEPARATOR_AT_END_RE.test(line) || RANGE_SEPARATOR_AT_START_RE.test(next.text))
+    ) {
+      const joined = `${line} ${next.text}`;
+      const joinedDate = findExperienceDate(joined);
+      if (joinedDate && joinedDate.index < line.length && joinedDate.index + joinedDate.date.length === joined.length) {
+        line = joined;
+        index++;
+      }
+    }
+
+    // A date column or a trailing date can start an experience. Dates in prose stay in the description.
+    const dateMatch = findExperienceDate(line);
     if (dateMatch) {
-      flushEntry();
-      const period = dateMatch[1].trim();
-      const withoutDate = line.replace(dateMatch[0], "\t").trim();
-      const cols = withoutDate
-        .split(/\t+|\s{2,}/)
+      let before = line.slice(0, dateMatch.index).replace(/^#{1,6}\s+/, "");
+      let after = line.slice(dateMatch.index + dateMatch.date.length);
+      const columnSeparated = COLUMN_SEPARATOR_RE.test(line);
+      if (/[（(]\s*$/.test(before) && /^\s*[）)]/.test(after)) {
+        before = before.replace(/[（(]\s*$/, "");
+        after = after.replace(/^\s*[）)]/, "");
+      }
+      // Keep an incomplete date range in its original column for review.
+      const incompleteRange = columnSeparated && RANGE_SEPARATOR_AT_START_RE.test(after.trimStart()) && !COLUMN_SEPARATOR_RE.test(after.trim());
+      const period = incompleteRange ? (dateMatch.date + after).trim() : dateMatch.date;
+      if (incompleteRange) after = "";
+      const cols = `${before}\t${after}`
+        .split(COLUMN_SEPARATOR_RE)
         .map((c) => c.trim())
         .filter(Boolean);
-
-      const title = cols[0] ?? line.replace(period, "").trim() ?? getSectionLabel(currentSection);
-      const role = cols[1] ?? "";
-      const subtitle = cols.length >= 3 ? cols.slice(2).join(" · ") : undefined;
-
-      activeEntry = {
-        section: currentSection,
-        title,
-        role,
-        period,
-        subtitle,
-        rawBullets: [],
-        extraSummaryLines: [],
-      };
-      lastWasBullet = false;
-      continue;
+      if (cols[0] && (columnSeparated || (!after.trim() && before.trim()))) {
+        flushEntry();
+        activeEntry = {
+          section: currentSection,
+          title: cols[0],
+          role: cols[1] ?? "",
+          period,
+          ...(cols.length >= 3 ? { subtitle: cols.slice(2).join(" · ") } : {}),
+          rawBullets: [],
+          extraSummaryLines: [],
+          ...(incompleteRange ? { issues: [{ line: lineNo, message: "日期区间未能完整识别，请核对原文。" }] } : {}),
+        };
+        continue;
+      }
     }
 
-    // Otherwise: either continuation of previous wrapped bullet, or subtitle line right after entry header!
+    // Only an indented continuation belongs to the preceding bullet. Unindented text remains a description.
     if (activeEntry) {
-      if (lastWasBullet && activeEntry.rawBullets.length > 0) {
+      if (bulletIndent !== null && indent > bulletIndent) {
         const lastIdx = activeEntry.rawBullets.length - 1;
         activeEntry.rawBullets[lastIdx] = fuseCjkLineBreaks(
           activeEntry.rawBullets[lastIdx],
           line.replace(/\t+/g, " "),
         );
+        continue;
       } else if (!activeEntry.subtitle && activeEntry.rawBullets.length === 0 && line.length <= 48) {
         activeEntry.subtitle = line.replace(/\t+/g, " · ");
       } else {
@@ -413,7 +485,7 @@ export function parseResumeStructuredText(rawText: string): {
       }
     } else {
       // Standalone line inside a section without explicit date
-      const cols = line.split(/\t+|\s{2,}/).map((c) => c.trim()).filter(Boolean);
+      const cols = line.split(COLUMN_SEPARATOR_RE).map((c) => c.trim()).filter(Boolean);
       activeEntry = {
         section: currentSection,
         title: cols[0] ?? line.slice(0, 30),
@@ -424,45 +496,25 @@ export function parseResumeStructuredText(rawText: string): {
         extraSummaryLines: [],
       };
     }
+    const message = !dateMatch && MONTH_FRAGMENT_RE.test(line)
+      ? "未能识别此行的日期，请核对原文。"
+      : bulletIndent !== null
+        ? "要点后的独立说明已保留在经历摘要中，请核对归属。"
+        : undefined;
+    if (message) (activeEntry.issues ??= []).push({ line: lineNo, message });
+    bulletIndent = null;
   }
   flushEntry();
 
   const profilePatch = extractHeaderProfile(headerLines);
-
-  // Enrich profile school/major from first education entry
-  const eduEntry = entries.find((e) => e.section === "education");
-  if (eduEntry) {
-    if (!profilePatch.school && eduEntry.title) {
-      profilePatch.school = eduEntry.title;
-    }
-    if (!profilePatch.major && eduEntry.role) {
-      const degMatch = /^([^（(]+)[（(]([^）)]+)[）)]$/.exec(eduEntry.role);
-      if (degMatch) {
-        profilePatch.major = degMatch[1].trim();
-        profilePatch.degree = degMatch[2].trim();
-      } else {
-        profilePatch.major = eduEntry.role;
-      }
-    }
-    if (!profilePatch.graduationYear && eduEntry.period) {
-      const yrMatch = /((?:20)\d{2})(?:[./年-]\d{1,2})?\s*$/.exec(eduEntry.period);
-      if (yrMatch) profilePatch.graduationYear = yrMatch[1];
-    }
-  }
 
   const experiences: ExperienceRecord[] = [];
   const bullets: BulletRecord[] = [];
 
   for (const entry of entries) {
     const expId = `exp-${entry.section}-${stableShortHash(`${entry.section}:${entry.title}:${entry.period}`)}`;
-    const summaryText = [
-      entry.subtitle,
-      ...entry.extraSummaryLines,
-      ...entry.rawBullets,
-    ]
-      .filter(Boolean)
-      .join("；")
-      .slice(0, 600);
+    const summaryText = entry.extraSummaryLines.join("；") || entry.subtitle || `${entry.title} ${entry.role}`.trim();
+    for (const issue of entry.issues ?? []) issues.push({ ...issue, experienceId: expId });
 
     const parsedBullets: BulletRecord[] = entry.rawBullets.map((bText, idx) => {
       const parsed = parseBulletToStarAndSpec(bText);
@@ -472,16 +524,14 @@ export function parseResumeStructuredText(rawText: string): {
         id: bulletId,
         expId,
         tags: parsed.tags,
-        topic: parsed.topic,
+        ...(parsed.topic !== undefined ? { topic: parsed.topic } : {}),
         star: parsed.star,
         typstSpec: parsed.typstSpec,
-        verified: true,
+        verified: false,
         metrics: parsed.metrics,
         updatedAt: now,
       };
     });
-
-    const expTags = [...new Set(parsedBullets.flatMap((b) => b.tags))].slice(0, 8);
 
     experiences.push({
       kind: "experience",
@@ -490,9 +540,9 @@ export function parseResumeStructuredText(rawText: string): {
       title: entry.title,
       role: entry.role,
       period: entry.period,
-      subtitle: entry.subtitle,
-      summary: summaryText || `${entry.title} ${entry.role}`.trim(),
-      tags: expTags,
+      ...(entry.subtitle !== undefined ? { subtitle: entry.subtitle } : {}),
+      summary: summaryText,
+      tags: getBulletTags(parsedBullets),
       updatedAt: now,
     });
 
@@ -500,16 +550,36 @@ export function parseResumeStructuredText(rawText: string): {
   }
 
   return {
-    profilePatch,
+    profilePatch: { ...profilePatch, ...educationProfile(experiences) },
     experiences,
     bullets,
+    issues: issues.sort((a, b) => a.line - b.line),
   };
+}
+
+function educationProfile(experiences: ExperienceRecord[]): Partial<ResumeProfile> {
+  const entry = experiences.find((item) => item.section === "education");
+  if (!entry) return {};
+  const profile: Partial<ResumeProfile> = { school: entry.title };
+  if (entry.role) {
+    const degree = /^([^（(]+)[（(]([^）)]+)[）)]$/.exec(entry.role);
+    profile.major = degree ? degree[1].trim() : entry.role;
+    if (degree) profile.degree = degree[2].trim();
+  }
+  const endYear = /((?:20)\d{2})(?:[./年-]\s*\d{1,2}月?)?\s*$/.exec(entry.period);
+  if (endYear) profile.graduationYear = endYear[1];
+  return profile;
+}
+
+function getBulletTags(bullets: BulletRecord[]): string[] {
+  return [...new Set(bullets.flatMap((bullet) => bullet.tags))].slice(0, 8);
 }
 
 function buildSnapshotTypstFromImported(
   profile: ResumeProfile,
   experiences: ExperienceRecord[],
   bullets: BulletRecord[],
+  rawText: string,
 ): string {
   const bulletsByExp = new Map<string, BulletRecord[]>();
   for (const b of bullets) {
@@ -536,6 +606,13 @@ function buildSnapshotTypstFromImported(
   }
   if (contactParts.length > 0) {
     lines.push(`#align(center)[${contactParts.join(" #h(1.5em) ")}]`, "");
+  }
+
+  if (experiences.length === 0 && rawText.trim()) {
+    const quoted = rawText.replace(/["\\\u0000-\u001F]/g, (char) =>
+      char <= "\u001F" ? `\\u{${char.charCodeAt(0).toString(16)}}` : `\\${char}`,
+    );
+    lines.push("== 提取原文（未识别到结构化经历）", "", `#raw("${quoted}", block: true)`, "");
   }
 
   const sectionOrder: ResumeSectionId[] = [
@@ -572,8 +649,12 @@ function buildSnapshotTypstFromImported(
       if (exp.subtitle) {
         lines.push(`  bl: [${escapeTypstInline(exp.subtitle)}],`);
       }
-      if (expBullets.length > 0) {
+      const description = exp.summary && exp.summary !== exp.subtitle && exp.summary !== `${exp.title} ${exp.role}`.trim()
+        ? exp.summary
+        : "";
+      if (description || expBullets.length > 0) {
         lines.push(")[");
+        if (description) lines.push(`  ${escapeTypstInline(description)}`, "");
         for (const b of expBullets) {
           lines.push(`  - ${b.typstSpec}`);
         }
@@ -585,6 +666,31 @@ function buildSnapshotTypstFromImported(
   }
 
   return lines.join("\n");
+}
+
+function selectImportRecords(preview: ImportPreviewResult, selection: ImportSelection): ImportPreviewResult {
+  if (!selection || !Array.isArray(selection.experienceIds) || !Array.isArray(selection.bulletIds)) {
+    throw new Error("导入选择必须包含经历和要点 ID 列表。");
+  }
+  const experienceIds = new Set(selection.experienceIds);
+  const bulletIds = new Set(selection.bulletIds);
+  const experiences = preview.experiences.filter((exp) => experienceIds.has(exp.id));
+  const bullets = preview.bullets.filter((bullet) => experienceIds.has(bullet.expId) && bulletIds.has(bullet.id));
+  if (new Set(experiences.map((exp) => exp.id)).size !== experienceIds.size ||
+      new Set(bullets.map((bullet) => bullet.id)).size !== bulletIds.size) {
+    throw new Error("部分经历或要点已变化，或要点所属的经历未选中。请重新预览后再导入。");
+  }
+
+  const { school, major, degree, graduationYear, ...headerProfile } = preview.profilePatch ?? {};
+  return {
+    ...preview,
+    experiences: experiences.map((exp) => ({
+      ...exp,
+      tags: getBulletTags(bullets.filter((bullet) => bullet.expId === exp.id)),
+    })),
+    bullets,
+    profilePatch: { ...headerProfile, ...educationProfile(experiences) },
+  };
 }
 
 export function extractJDKeywords(content: string): string[] {
@@ -707,14 +813,15 @@ export class DocumentImporter implements DocumentImporterContract {
     }
 
     const parsed = parseResumeStructuredText(rawText);
+    if (parsed.experiences.length === 0) {
+      warnings.push("未识别到结构化经历。请检查提取原文，或使用带有明确章节标题的 Markdown 再导入。");
+    }
 
     return {
       fileName,
       format,
       rawText,
-      profilePatch: parsed.profilePatch,
-      experiences: parsed.experiences,
-      bullets: parsed.bullets,
+      ...parsed,
       warnings,
     };
   }
@@ -728,6 +835,7 @@ export class DocumentImporter implements DocumentImporterContract {
       rawText?: string;
       mode?: ImportMode;
       dryRun?: boolean;
+      selection?: ImportSelection;
     },
   ): Promise<ImportApplyResult> {
     const preview = await this.extractAndParse(input);
@@ -741,16 +849,28 @@ export class DocumentImporter implements DocumentImporterContract {
       };
     }
 
+    const mode = input.mode;
+    const selected = mode !== "snapshot" && input.selection !== undefined
+      ? selectImportRecords(preview, input.selection)
+      : preview;
+    if (mode === "replace" && selected.experiences.length === 0) {
+      throw new Error("没有可替换的经历。请先核对提取结果并选中至少一条经历。");
+    }
     store.ensureInitialized({ seedStarter: false });
 
-    const mode = input.mode;
-    let snapshotVersion = undefined;
+    let snapshotVersion: ImportApplyResult["snapshotVersion"];
+    const profilePatch = selected.profilePatch;
+    let appliedBullets = selected.bullets;
+    if (mode === "merge" || mode === "replace") {
+      const verified = new Map(store.queryXpLib({ verifiedOnly: true }).bullets.map((bullet) => [bullet.id, bullet]));
+      appliedBullets = selected.bullets.map((bullet) => verified.get(bullet.id) ?? bullet);
+    }
 
     if (mode === "merge") {
-      if (preview.profilePatch && Object.keys(preview.profilePatch).length > 0) {
+      if (profilePatch && Object.keys(profilePatch).length > 0) {
         const existingProfile = store.readProfile();
         const nonEmptyPatch: Partial<ResumeProfile> = {};
-        for (const [k, v] of Object.entries(preview.profilePatch)) {
+        for (const [k, v] of Object.entries(profilePatch)) {
           const existingVal = (existingProfile as any)[k];
           if (v && (!existingVal || existingVal === "")) {
             (nonEmptyPatch as any)[k] = v;
@@ -760,13 +880,13 @@ export class DocumentImporter implements DocumentImporterContract {
           store.saveProfile(nonEmptyPatch);
         }
       }
-      const combined: XpRecord[] = [...preview.experiences, ...preview.bullets];
+      const combined: XpRecord[] = [...selected.experiences, ...appliedBullets];
       store.upsertXpRecords(combined);
     } else if (mode === "replace") {
-      if (preview.profilePatch && Object.keys(preview.profilePatch).length > 0) {
-        store.saveProfile(preview.profilePatch);
+      if (profilePatch && Object.keys(profilePatch).length > 0) {
+        store.saveProfile(profilePatch);
       }
-      const combined: XpRecord[] = [...preview.experiences, ...preview.bullets];
+      const combined: XpRecord[] = [...selected.experiences, ...appliedBullets];
       store.replaceXpRecords(combined);
     } else if (mode === "snapshot") {
       const baseId = path
@@ -782,6 +902,7 @@ export class DocumentImporter implements DocumentImporterContract {
         mergedProfile,
         preview.experiences,
         preview.bullets,
+        preview.rawText,
       );
       snapshotVersion = store.saveVersion(snapId, typstCode, {
         name: `导入快照 · ${preview.fileName}`,
@@ -793,9 +914,10 @@ export class DocumentImporter implements DocumentImporterContract {
 
     const updatedState = store.getState();
     return {
-      ...preview,
+      ...selected,
+      bullets: appliedBullets,
       appliedMode: mode,
-      snapshotVersion,
+      ...(snapshotVersion !== undefined ? { snapshotVersion } : {}),
       totalExperiences: updatedState.experiences.length,
       totalBullets: updatedState.bullets.length,
     };

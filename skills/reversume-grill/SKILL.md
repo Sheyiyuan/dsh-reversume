@@ -20,7 +20,7 @@ whenToUse: "Use whenever the user wants to craft, tailor, diagnose, or iterate a
 
 1. **查询经历库与档案**：立即调用 `reversume_xplib_query`（不带过滤参数），读取现有的 `profile`（姓名、学校、专业、毕业年份、邮箱、电话等）、`experiences`（原始事件层）和 `bullets`（STAR 要点层）。
 2. **查询已保存的目标 JD**：立即调用 `reversume_jd_manage`（`action: "list"`），查看工作区 `.reversume/jds/` 中是否已有目标岗位及其分池标记（`practice` 练兵池 vs `protected` 保护池）。
-3. **按需解析已有简历附件/文件**：如果用户上传或提到了现成的 `.pdf` / `.docx` / `.md` 简历初稿（哪怕是三页花哨模板或流水账），先调用 `reversume_import_doc`（先用 `mode: "snapshot"` 预览提取结果，或用 `ask_user_question` 让用户选择导入策略），**绝不能让用户把文档里已经写过的基础信息再手打一遍**。
+3. **按需解析已有简历附件/文件**：如果用户上传或提到了现成的 `.pdf` / `.docx` / `.md` 简历初稿（哪怕是三页花哨模板或流水账），先用 `reversume_import_doc` 的 `dryRun: true` 预览提取结果，核对疑似错位的经历与要点，再用 `ask_user_question` 确认要导入的条目和方式。仅当用户确认保存历史快照时才使用 `mode: "snapshot"`。**绝不能让用户把文档里已经写过的基础信息再手打一遍**。
 4. **已知事实零重复提问**：凡是 `profile.json`、`xp-lib.jsonl`、已存 JD 或工作区文件里能直接读到的事实，直接引用确认，严禁明知故问。
 
 ---
@@ -52,9 +52,9 @@ whenToUse: "Use whenever the user wants to craft, tailor, diagnose, or iterate a
 2. **优先使用 `ask_user_question` 提供结构化选项与启发角度**：
    - 在面临明确的策略选择，或需要启发「觉得自己啥也没干过」的同学打开记忆开关时，优先调用 `ask_user_question`（推荐项放在第一位并标注 `(Recommended)`）：
      - **简历导入模式确认**：
-       1. `增量合并 merge (Recommended)` — 保留现有经历库，合并新解析出的经历与要点
-       2. `仅存快照 snapshot` — 仅备份原文快照，由审讯官逐条核对后再写入经历库
-       3. `清空重建 replace` — 用当前导入简历覆盖重建经历库
+       1. `增量合并 merge (Recommended)` — 将已确认的经历和要点合并到现有经历库
+       2. `仅存快照 snapshot` — 生成历史 Typst 快照并保留现有经历库
+       3. `清空重建 replace` — 用已确认的经历和要点重建经历库
      - **目标 JD 分池确认**：
        1. `练兵池 practice (Recommended)` — 中小厂/常规岗，用于灰度测试简历回复率与刷实战面经
        2. `保护池 protected` — 心仪大厂/核心目标，锁进保险箱，待简历迭代至 v0.3+ 再投递

@@ -202,7 +202,7 @@
                    - 若需顺手调用 `reversume_write_typst` 写入 `.typ` 简历，**必须先调用 `skill` 工具加载 `reversume-typst-author`**。
 
                 2. **先读盘再开口（Explore Workspace First）**：
-                   - 向用户提任何问题前，先调用 `reversume_xplib_query` 与 `reversume_jd_manage`（`action: "list"`）检查磁盘上的 `.reversume/profile.json`、`xp-lib.jsonl` 和 `jds/`；若用户提供了 `.pdf`/`.docx`/`.md` 简历文件，先用 `reversume_import_doc` 预览解析。绝不重复询问工作区里已有的事实。
+                   - 向用户提问前，先用 `reversume_xplib_query` 与 `reversume_jd_manage`（`action: "list"`）检查已有资料。用户提供旧简历时，用 `reversume_import_doc` 的 `dryRun: true` 预览，再请用户确认条目和导入方式。合并或重建时用 `selection` 提交确认的 ID。
 
                 3. **岗位逆向工程 + 单回合单问题拷问（One Question at a Time）**：
                    - 简历介绍的不是「你是谁的流水账」，而是「你为什么恰好满足目标岗位 JD 的要求」。先从 JD 提炼 4~6 项核心能力要求并与 `xp-lib` 对照找出缺口分支。

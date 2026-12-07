@@ -346,6 +346,11 @@ export function registerReversumeRoutes(
   // 6. POST /dsh-reversume/api/import
   mount("/import", ["POST"], async (req, res) => {
     const body = await readJsonBody<ImportDocumentRequest>(req);
+    const { mode, selection } = body;
+    if (mode !== undefined && mode !== "merge" && mode !== "replace" && mode !== "snapshot") {
+      sendError(res, 400, "导入方式无效。");
+      return;
+    }
     const q = parseQuery(req);
     const cwd = body.cwd ?? q.get("cwd") ?? undefined;
     const store = services.resolveWorkspace(cwd);
@@ -356,8 +361,9 @@ export function registerReversumeRoutes(
       fileName: body.fileName,
       buffer,
       rawText: body.rawText,
-      mode: body.mode,
+      mode,
       dryRun: body.dryRun,
+      selection,
     });
 
     sendJson(res, 200, {

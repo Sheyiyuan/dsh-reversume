@@ -1,14 +1,14 @@
-import { useEffect, useState } from "react";
-import type { ImportApplyResult, ImportMode, ImportPreviewResult } from "../../shared/api-types.js";
+import { useEffect, useId, useState } from "react";
+import type { ImportApplyResult, ImportMode, ImportPreviewResult, ImportSelection } from "../../shared/api-types.js";
 import { getSectionLabel } from "../../shared/schema.js";
 import { errorMessage, fileToBase64 } from "../api.js";
 import { useStudio } from "../context.js";
 import { Icon, Modal, TypstInline, cx } from "./ui.js";
 
 const MODES: Array<{ id: ImportMode; title: string; desc: string; danger?: boolean }> = [
-  { id: "merge", title: "增量合并进经历库 (merge)", desc: "保留现有经历与要点，只追加或更新新识别的内容（推荐）。" },
-  { id: "replace", title: "清空并重建经历库 (replace)", desc: "删除当前全部经历与 STAR 要点，以这份简历重建，不可撤销。", danger: true },
-  { id: "snapshot", title: "仅存为历史快照简历 (snapshot)", desc: "不改动经历库，只把这份简历存为一个只读快照版本，便于对比。" },
+  { id: "merge", title: "增量合并进经历库 (merge)", desc: "追加或更新勾选的经历与要点。" },
+  { id: "replace", title: "清空并重建经历库 (replace)", desc: "删除当前全部经历与 STAR 要点，用勾选内容重建。", danger: true },
+  { id: "snapshot", title: "仅存为历史快照简历 (snapshot)", desc: "将全部识别结果保存为一个只读简历版本，保留现有经历库。" },
 ];
 
 const PROFILE_LABELS: Record<string, string> = {
@@ -33,6 +33,13 @@ export function isImportableFile(file: File): boolean {
   return /\.(pdf|docx|md|markdown|txt)$/i.test(file.name);
 }
 
+function toggleId(ids: Set<string>, id: string): Set<string> {
+  const next = new Set(ids);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  return next;
+}
+
 /** Resume import modal: dry-run extraction preview, then merge / replace / snapshot. */
 export function ImportModal({
   file,
@@ -44,17 +51,26 @@ export function ImportModal({
   onApplied: (r: ImportApplyResult) => void;
 }) {
   const { api, workspace } = useStudio();
+  const modeGroupName = useId();
   const [phase, setPhase] = useState<"parsing" | "ready" | "applying" | "error">("parsing");
   const [error, setError] = useState<string | undefined>();
   const [preview, setPreview] = useState<ImportPreviewResult | undefined>();
   const [payload, setPayload] = useState<{ contentBase64?: string; rawText?: string } | undefined>();
-  const [mode, setMode] = useState<ImportMode>(workspace && workspace.experiences.length === 0 ? "replace" : "merge");
+  const [mode, setMode] = useState<ImportMode>("merge");
   const [confirmReplace, setConfirmReplace] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [selectedExperiences, setSelectedExperiences] = useState<Set<string>>(new Set());
+  const [selectedBullets, setSelectedBullets] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     let cancelled = false;
+    setPhase("parsing");
+    setError(undefined);
+    setPreview(undefined);
+    setMode("merge");
+    setConfirmReplace(false);
+    setShowRaw(false);
     (async () => {
       try {
         const isText = /\.(md|markdown|txt)$/i.test(file.name);
@@ -65,6 +81,8 @@ export function ImportModal({
         if (cancelled) return;
         setPreview(res.result);
         setExpanded(new Set(res.result.experiences.slice(0, 2).map((e) => e.id)));
+        setSelectedExperiences(new Set());
+        setSelectedBullets(new Set());
         setPhase("ready");
       } catch (err) {
         if (cancelled) return;
@@ -77,23 +95,42 @@ export function ImportModal({
     };
   }, [api, file]);
 
+  const selectable = mode !== "snapshot";
+  const selection: ImportSelection = {
+    experienceIds: preview?.experiences.filter((e) => selectedExperiences.has(e.id)).map((e) => e.id) ?? [],
+    bulletIds: preview?.bullets
+      .filter((b) => selectedExperiences.has(b.expId) && selectedBullets.has(b.id))
+      .map((b) => b.id) ?? [],
+  };
+  const profileEntries = Object.entries(preview?.profilePatch ?? {}).filter(
+    ([k, v]) => PROFILE_LABELS[k] && typeof v === "string" && v.trim(),
+  ) as Array<[string, string]>;
+  const existingExperiences = workspace?.experiences.length ?? 0;
+  const existingBullets = workspace?.bullets.length ?? 0;
+  const needsReplaceConfirmation = mode === "replace" && (existingExperiences > 0 || existingBullets > 0);
+  const importsProfileOnly = mode === "merge" && preview?.experiences.length === 0 && profileEntries.length > 0;
+  const emptySelection = selectable && selection.experienceIds.length === 0 && !importsProfileOnly;
+  const applyBlocked = phase !== "ready" || emptySelection || (needsReplaceConfirmation && !confirmReplace);
+  const issues = preview?.issues ?? [];
+
   const apply = async () => {
-    if (!payload) return;
+    if (!payload || applyBlocked) return;
     setPhase("applying");
+    setError(undefined);
     try {
-      const res = await api.importDoc({ fileName: file.name, ...payload, mode, dryRun: false });
+      const res = await api.importDoc({
+        fileName: file.name,
+        ...payload,
+        mode,
+        dryRun: false,
+        ...(selectable && { selection }),
+      });
       onApplied(res.result);
     } catch (err) {
       setError(errorMessage(err));
       setPhase("ready");
     }
   };
-
-  const existing = workspace?.experiences.length ?? 0;
-  const replaceBlocked = mode === "replace" && existing > 0 && !confirmReplace;
-  const profileEntries = Object.entries(preview?.profilePatch ?? {}).filter(
-    ([k, v]) => PROFILE_LABELS[k] && typeof v === "string" && v.trim(),
-  ) as Array<[string, string]>;
 
   return (
     <Modal
@@ -109,27 +146,29 @@ export function ImportModal({
           {preview ? ` · 识别为 ${preview.format.toUpperCase()}` : ""}
         </span>
       }
-      onClose={onClose}
+      onClose={() => {
+        if (phase !== "applying") onClose();
+      }}
       footer={
         <>
-          <button type="button" className="rvs-btn" onClick={onClose}>
+          <button type="button" className="rvs-btn" disabled={phase === "applying"} onClick={onClose}>
             取消
           </button>
           <button
             type="button"
             className="rvs-btn rvs-btn-primary"
             style={mode === "replace" ? { background: "var(--rvs-err)", borderColor: "var(--rvs-err)" } : undefined}
-            disabled={phase !== "ready" || replaceBlocked}
+            disabled={applyBlocked}
             onClick={() => void apply()}
           >
             {phase === "applying" ? <Icon name="refresh" className="rvs-spin" /> : <Icon name="check" />}
-            {mode === "merge" ? "确认合并" : mode === "replace" ? "清空并重建" : "存为快照"}
+            {importsProfileOnly ? "仅合并个人信息" : mode === "merge" ? "确认合并" : mode === "replace" ? "清空并重建" : "存为快照"}
           </button>
         </>
       }
     >
       {phase === "parsing" && (
-        <div className="rvs-empty">
+        <div className="rvs-empty" role="status">
           <div className="rvs-empty-icon">
             <Icon name="refresh" size={18} className="rvs-spin" />
           </div>
@@ -138,7 +177,7 @@ export function ImportModal({
         </div>
       )}
       {phase === "error" && (
-        <div className="rvs-banner rvs-banner-err" style={{ borderRadius: 6 }}>
+        <div className="rvs-banner rvs-banner-err" role="alert" style={{ borderRadius: 6 }}>
           <Icon name="warn" size={14} />
           <span>解析失败：{error}</span>
         </div>
@@ -146,7 +185,7 @@ export function ImportModal({
       {preview && phase !== "parsing" && (
         <>
           {error && (
-            <div className="rvs-banner rvs-banner-err" style={{ borderRadius: 6 }}>
+            <div className="rvs-banner rvs-banner-err" role="alert" style={{ borderRadius: 6 }}>
               <Icon name="warn" size={14} />
               <span>{error}</span>
             </div>
@@ -155,46 +194,93 @@ export function ImportModal({
             <span className="rvs-badge rvs-badge-brand">{preview.experiences.length} 段经历</span>
             <span className="rvs-badge rvs-badge-brand">{preview.bullets.length} 条要点</span>
             <span className="rvs-badge">{preview.rawText.length} 字原文</span>
-            {preview.warnings.map((w, i) => (
-              <span key={i} className="rvs-badge rvs-badge-warn" title={w}>
-                <Icon name="warn" size={11} />
-                {w.length > 28 ? `${w.slice(0, 28)}…` : w}
-              </span>
-            ))}
           </div>
+          {preview.warnings.map((warning) => (
+            <div key={warning} className="rvs-banner rvs-banner-warn">
+              <Icon name="warn" size={14} />
+              <span>{warning}</span>
+            </div>
+          ))}
+          {issues.filter((issue) => !issue.experienceId).map((issue) => (
+            <div key={`${issue.line}:${issue.message}`} className="rvs-banner rvs-banner-warn">
+              <Icon name="warn" size={14} />
+              <span>提取文本第 {issue.line} 行 · {issue.message}</span>
+            </div>
+          ))}
 
           <div className="rvs-section-title" style={{ marginTop: 4 }}>
             导入方式
           </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <div role="radiogroup" aria-label="导入方式" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             {MODES.map((m) => (
-              <div
+              <label
                 key={m.id}
-                role="radio"
-                aria-checked={mode === m.id}
-                tabIndex={0}
                 className={cx("rvs-mode", mode === m.id && "is-active", m.danger && "is-danger")}
-                onClick={() => setMode(m.id)}
-                onKeyDown={(e) => e.key === "Enter" && setMode(m.id)}
               >
-                <span className="rvs-radio" />
-                <div>
-                  <div className="rvs-mode-title">{m.title}</div>
-                  <div className="rvs-mode-desc">{m.desc}</div>
-                </div>
-              </div>
+                <input
+                  type="radio"
+                  name={modeGroupName}
+                  checked={mode === m.id}
+                  disabled={phase === "applying" || (m.id === "replace" && preview.experiences.length === 0)}
+                  onChange={() => {
+                    setMode(m.id);
+                    setConfirmReplace(false);
+                  }}
+                  style={{ accentColor: "var(--rvs-brand)", margin: "2px 0 0" }}
+                />
+                <span>
+                  <span className="rvs-mode-title" style={{ display: "block" }}>{m.title}</span>
+                  <span className="rvs-mode-desc" style={{ display: "block" }}>{m.desc}</span>
+                </span>
+              </label>
             ))}
           </div>
-          {mode === "replace" && existing > 0 && (
+          {needsReplaceConfirmation && (
             <label className="rvs-check" style={{ fontSize: 12, color: "var(--rvs-err)" }}>
-              <input type="checkbox" checked={confirmReplace} onChange={(e) => setConfirmReplace(e.currentTarget.checked)} />
-              我确认清空现有 {existing} 段经历及其全部要点
+              <input
+                type="checkbox"
+                checked={confirmReplace}
+                disabled={phase === "applying"}
+                onChange={(e) => setConfirmReplace(e.currentTarget.checked)}
+              />
+              我确认清空现有 {existingExperiences} 段经历和 {existingBullets} 条要点
             </label>
           )}
 
           <div className="rvs-section-title" style={{ marginTop: 4 }}>
             识别结果预览
           </div>
+          {selectable && preview.experiences.length > 0 && (
+            <div className="rvs-row-wrap">
+              <span className="rvs-muted" aria-live="polite">
+                {emptySelection
+                  ? "勾选要导入的经历与要点"
+                  : `已选 ${selection.experienceIds.length} 段经历和 ${selection.bulletIds.length} 条要点`}
+              </span>
+              <button
+                type="button"
+                className="rvs-btn rvs-btn-sm"
+                disabled={phase === "applying"}
+                onClick={() => {
+                  setSelectedExperiences(new Set(preview.experiences.map((exp) => exp.id)));
+                  setSelectedBullets(new Set(preview.bullets.map((bullet) => bullet.id)));
+                }}
+              >
+                全选
+              </button>
+              <button
+                type="button"
+                className="rvs-btn rvs-btn-sm"
+                disabled={phase === "applying" || selection.experienceIds.length === 0}
+                onClick={() => {
+                  setSelectedExperiences(new Set());
+                  setSelectedBullets(new Set());
+                }}
+              >
+                取消全选
+              </button>
+            </div>
+          )}
           {profileEntries.length > 0 && (
             <div className="rvs-extract">
               <div className="rvs-row" style={{ fontWeight: 600, fontSize: 12 }}>
@@ -210,23 +296,29 @@ export function ImportModal({
             </div>
           )}
           {preview.experiences.length === 0 && (
-            <div className="rvs-extract rvs-muted">未识别到结构化经历。可选择「仅存为快照」，再在对话中让审讯官帮你拆解。</div>
+            <div className="rvs-extract rvs-muted">
+              未识别到结构化经历，无法重建经历库。请核对提取原文，或改用带「项目经历」「工作经历」等标准标题的 Markdown。
+            </div>
           )}
           {preview.experiences.map((exp) => {
             const items = preview.bullets.filter((b) => b.expId === exp.id);
+            const entryIssues = issues.filter((issue) => issue.experienceId === exp.id);
             const open = expanded.has(exp.id);
+            const selected = selectedExperiences.has(exp.id);
             return (
               <div key={exp.id} className="rvs-extract">
-                <div
-                  className="rvs-row"
-                  style={{ cursor: "pointer" }}
-                  onClick={() => {
-                    const next = new Set(expanded);
-                    if (open) next.delete(exp.id);
-                    else next.add(exp.id);
-                    setExpanded(next);
-                  }}
-                >
+                <div className="rvs-row">
+                  {selectable && (
+                    <label className="rvs-check">
+                      <input
+                        type="checkbox"
+                        checked={selected}
+                        disabled={phase === "applying"}
+                        aria-label={`导入经历 ${exp.title}`}
+                        onChange={() => setSelectedExperiences((ids) => toggleId(ids, exp.id))}
+                      />
+                    </label>
+                  )}
                   <span className="rvs-badge">{getSectionLabel(exp.section)}</span>
                   <b className="rvs-ellipsis" style={{ fontSize: 12 }}>
                     {exp.title}
@@ -242,14 +334,38 @@ export function ImportModal({
                       {exp.period}
                     </span>
                   )}
-                  <span className="rvs-badge">{items.length} 条</span>
-                  <Icon name="chevron" size={12} className={open ? undefined : "rvs-rot"} />
+                  <button
+                    type="button"
+                    className="rvs-btn rvs-btn-sm rvs-btn-ghost"
+                    aria-expanded={open}
+                    aria-label={`${open ? "收起" : "查看"} ${exp.title} 的识别详情`}
+                    onClick={() => setExpanded((ids) => toggleId(ids, exp.id))}
+                  >
+                    {items.length} 条 <Icon name="chevron" size={12} className={open ? undefined : "rvs-rot"} />
+                  </button>
                 </div>
+                {entryIssues.map((issue) => (
+                  <div key={`${issue.line}:${issue.message}`} className="rvs-banner rvs-banner-warn">
+                    <Icon name="warn" size={14} />
+                    <span>提取文本第 {issue.line} 行 · {issue.message}</span>
+                  </div>
+                ))}
+                {open && exp.summary && <p style={{ whiteSpace: "pre-wrap" }}>{exp.summary}</p>}
                 {open && items.length > 0 && (
                   <ul>
                     {items.map((b) => (
                       <li key={b.id}>
-                        <TypstInline text={b.typstSpec} />
+                        {selectable ? (
+                          <label className="rvs-check">
+                            <input
+                              type="checkbox"
+                              checked={selected && selectedBullets.has(b.id)}
+                              disabled={!selected || phase === "applying"}
+                              onChange={() => setSelectedBullets((ids) => toggleId(ids, b.id))}
+                            />
+                            <span><TypstInline text={b.typstSpec} /></span>
+                          </label>
+                        ) : <TypstInline text={b.typstSpec} />}
                       </li>
                     ))}
                   </ul>
@@ -261,6 +377,7 @@ export function ImportModal({
             type="button"
             className="rvs-btn rvs-btn-sm rvs-btn-ghost"
             style={{ alignSelf: "flex-start" }}
+            aria-expanded={showRaw}
             onClick={() => setShowRaw(!showRaw)}
           >
             <Icon name="code" size={12} /> {showRaw ? "收起原文" : "查看提取原文"}
