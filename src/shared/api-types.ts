@@ -22,7 +22,9 @@ export const REVERSUME_API_BASE = "/dsh-reversume/api";
 export interface PdfTextCheck {
   text: string;
   warnings: string[];
+  /** Whether masking was requested for this PDF. */
   redacted: boolean;
+  redactionCheckVersion?: number;
 }
 
 export interface ArchivedRevisionPdf {

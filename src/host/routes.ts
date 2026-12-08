@@ -678,7 +678,7 @@ export function registerReversumeRoutes(
 
     const { pdf } = result;
     const redacted = pdf.textCheck.redacted;
-    const fileName = `${found.meta.name || found.meta.id}${redacted ? "-脱敏版" : ""}.pdf`;
+    const fileName = `${found.meta.name || found.meta.id}${redacted ? "-遮盖模式" : ""}.pdf`;
     if (q.get("textCheck") === "1") {
       const payload: CheckedPdfExportResponse = {
         ok: true,

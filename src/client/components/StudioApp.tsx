@@ -72,6 +72,11 @@ type VersionDestination =
 
 type VersionDialog = { kind: "new" | "copy"; name: string };
 
+type PdfExportReview = {
+  textCheck: PdfTextCheck;
+  pendingDownload?: { blob: Blob; fileName: string };
+};
+
 function storageKey(cwd: string | undefined) {
   return `dsh-reversume:active-version:${cwd ?? "~default"}`;
 }
@@ -123,7 +128,7 @@ function WorkspaceStudio({
   const [pendingDraftRequest, setPendingDraftRequest] = useState<PendingDraftRequest | null>(null);
 
   const [exporting, setExporting] = useState<"pdf" | "bundle" | null>(null);
-  const [pdfExport, setPdfExport] = useState<PdfTextCheck | null>(null);
+  const [pdfExport, setPdfExport] = useState<PdfExportReview | null>(null);
   const [versionDialog, setVersionDialog] = useState<VersionDialog | null>(null);
   const [pendingSwitch, setPendingSwitch] = useState<VersionDestination | null>(null);
   const [versionBusy, setVersionBusy] = useState(false);
@@ -386,8 +391,13 @@ function WorkspaceStudio({
     if (!revisionId) throw new Error("该版本没有可导出的修订。");
     const { pdfBase64, fileName, textCheck } = await api.checkedPdf(id, undefined, revisionId);
     const bytes = Uint8Array.from(atob(pdfBase64), (char) => char.charCodeAt(0));
-    downloadBlob(new Blob([bytes], { type: "application/pdf" }), fileName);
-    setPdfExport(textCheck);
+    const blob = new Blob([bytes], { type: "application/pdf" });
+    if (textCheck.redacted) {
+      setPdfExport({ textCheck, pendingDownload: { blob, fileName } });
+      return;
+    }
+    downloadBlob(blob, fileName);
+    setPdfExport({ textCheck });
   }, [api]);
 
   const exportFile = useCallback(async (kind: "pdf" | "bundle") => {
@@ -987,24 +997,46 @@ function WorkspaceStudio({
 
         {pdfExport && (
           <Modal
-            title="PDF 文本自检"
-            subtitle={pdfExport.redacted ? "已导出脱敏 PDF。以下是本地提取结果。" : "已导出 PDF。以下是本地提取结果。"}
+            title={pdfExport.pendingDownload ? "下载前核对遮盖结果" : "PDF 文本自检"}
+            subtitle={pdfExport.pendingDownload
+              ? "遮盖模式只处理 #redact 标记的内容。分享前还请核对 PDF 页面、图片和链接。"
+              : "已导出 PDF。以下是本地提取结果。"}
             onClose={() => setPdfExport(null)}
             wide
-            footer={<button type="button" className="rvs-btn" onClick={() => setPdfExport(null)}>关闭</button>}
+            footer={
+              <>
+                <button type="button" className="rvs-btn" onClick={() => setPdfExport(null)}>
+                  {pdfExport.pendingDownload ? "取消" : "关闭"}
+                </button>
+                {pdfExport.pendingDownload && (
+                  <button
+                    type="button"
+                    className="rvs-btn rvs-btn-primary"
+                    onClick={() => {
+                      const download = pdfExport.pendingDownload;
+                      if (!download) return;
+                      downloadBlob(download.blob, download.fileName);
+                      setPdfExport(null);
+                    }}
+                  >
+                    确认下载
+                  </button>
+                )}
+              </>
+            }
           >
-            {pdfExport.warnings.length > 0 ? (
+            {pdfExport.textCheck.warnings.length > 0 ? (
               <div className="rvs-banner rvs-banner-warn" role="status">
                 <Icon name="warn" size={14} />
                 <ul style={{ margin: 0, paddingInlineStart: 16 }}>
-                  {pdfExport.warnings.map((warning) => <li key={warning}>{warning}</li>)}
+                  {pdfExport.textCheck.warnings.map((warning) => <li key={warning}>{warning}</li>)}
                 </ul>
               </div>
             ) : (
-              <span>本地检查未发现文本提取异常。</span>
+              <span>{pdfExport.pendingDownload ? "本地检查已完成，请核对下方提取的文字。" : "本地检查未发现文本提取异常。"}</span>
             )}
-            {pdfExport.text && (
-              <textarea className="rvs-textarea" rows={12} readOnly aria-label="提取的 PDF 文本" value={pdfExport.text} />
+            {pdfExport.textCheck.text && (
+              <textarea className="rvs-textarea" rows={12} readOnly aria-label="提取的 PDF 文本" value={pdfExport.textCheck.text} />
             )}
           </Modal>
         )}
