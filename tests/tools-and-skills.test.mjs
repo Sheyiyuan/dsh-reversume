@@ -619,6 +619,10 @@ async function createTestHostServices(workspaceDir) {
     },
     async importIntoStore(store, input) {
       const preview = await this.extractAndParse(input);
+      if (input.dryRun || !input.mode) {
+        const current = store.queryXpLib();
+        return { ...preview, previewToken: 'test-preview', totalExperiences: current.experiences.length, totalBullets: current.bullets.length };
+      }
       if (input.selection && input.mode === 'merge') {
         preview.experiences = preview.experiences.filter((exp) => input.selection.experienceIds.includes(exp.id));
         preview.bullets = preview.bullets.filter((item) => input.selection.bulletIds.includes(item.id));
@@ -931,6 +935,7 @@ test('3. Model tools register in DSH ToolsService & manage Import, XP Lib, and J
       .execute({ rawText: sampleMd, fileName: 'resume.md' }, execCtx);
     assert.equal(previewRes.ok, true);
     assert.equal(previewRes.dryRun, true);
+    assert.equal(typeof previewRes.previewToken, 'string');
     assert.ok(previewRes.extractedExperiencesCount >= 1);
     assert.deepEqual(previewRes, JSON.parse(JSON.stringify(previewRes)));
     // Store must remain untouched after dryRun preview
@@ -945,6 +950,7 @@ test('3. Model tools register in DSH ToolsService & manage Import, XP Lib, and J
         rawText: sampleMd,
         fileName: 'resume.md',
         mode: 'merge',
+        previewToken: previewRes.previewToken,
         selection: { experienceIds: [previewRes.experiences[0].id], bulletIds: [] },
       }, execCtx);
     assert.equal(mergeRes.ok, true);

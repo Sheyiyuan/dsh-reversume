@@ -115,7 +115,7 @@ dsh plugin --profile web add link:/path/to/dsh-reversume
 
 ### 导入自定义排版简历
 
-PDF 导入适用于常规单栏排版，带自定义章节、续行或多栏的文件请先核对预览。也可以上传 Markdown，或通过 `reversume_import_doc` 的 `rawText` 传入 Markdown。使用「教育背景」「项目经历」「工作经历」「技能与证书」等章节标题，把职位与完整日期放在同一条经历标题行。预览使用 `dryRun: true`，确认后再合并或重建。
+PDF 导入适用于常规单栏排版，带自定义章节、续行或多栏的文件请先核对预览。也可以上传 Markdown，或通过 `reversume_import_doc` 的 `rawText` 传入 Markdown。使用「教育背景」「项目经历」「工作经历」「技能与证书」等章节标题，把职位与完整日期放在同一条经历标题行。通过工具写入时，先用 `dryRun: true` 预览，用户确认后提交同一文档和返回的 `previewToken`。合并或重建时同时提交 `selection`。文档或经历库发生变化后，需要重新预览并确认。
 
 <details>
 <summary>查看内置 Agent 工具与仓库结构</summary>

@@ -416,6 +416,10 @@ export function createReversumeToolDefinitions(
           type: 'boolean',
           description: 'When true, extracts and parses candidate items without mutating .reversume/.',
         },
+        previewToken: {
+          type: 'string',
+          description: 'Required for every write. Use the previewToken returned by the preview of this same document and workspace.',
+        },
         selection: {
           type: 'object',
           additionalProperties: false,
@@ -465,16 +469,22 @@ export function createReversumeToolDefinitions(
       }
       const modeArg: ImportMode | undefined = mode;
       const dryRun = args.dryRun === true || modeArg === undefined;
+      const result = await services.importer.importIntoStore(store, {
+        ...(resolvedFilePath !== undefined ? { filePath: resolvedFilePath } : {}),
+        ...(fileName !== undefined ? { fileName } : {}),
+        ...(rawText !== undefined ? { rawText } : {}),
+        mode: modeArg,
+        dryRun,
+        previewToken: asTrimmedString(args.previewToken),
+        selection: args.selection as ImportSelection | undefined,
+      });
 
       if (dryRun) {
-        const preview = await services.importer.extractAndParse({
-          ...(resolvedFilePath !== undefined ? { filePath: resolvedFilePath } : {}),
-          ...(fileName !== undefined ? { fileName } : {}),
-          ...(rawText !== undefined ? { rawText } : {}),
-        });
+        const preview = result;
         return {
           ok: true,
           dryRun: true,
+          previewToken: preview.previewToken,
           fileName: preview.fileName,
           format: preview.format,
           profilePatch: preview.profilePatch ?? {},
@@ -486,19 +496,11 @@ export function createReversumeToolDefinitions(
           warnings: preview.warnings,
           issues: preview.issues,
           nextStepHint:
-            '请先让用户核对解析问题和各条经历及要点，再确认导入方式。增量合并或清空重建时，携带 mode 与 selection 提交已确认的条目 ID。仅保存整份快照时，使用 mode: "snapshot"。',
+            '请先让用户核对解析问题和各条经历及要点，再确认导入方式。保存时提交原文或文件及此 previewToken。合并与重建还需用 selection 提交已确认的条目 ID。仅保存整份快照时，使用 mode: "snapshot"。',
         };
       }
 
-      const applied = await services.importer.importIntoStore(store, {
-        ...(resolvedFilePath !== undefined ? { filePath: resolvedFilePath } : {}),
-        ...(fileName !== undefined ? { fileName } : {}),
-        ...(rawText !== undefined ? { rawText } : {}),
-        mode: modeArg,
-        dryRun: false,
-        selection: args.selection as ImportSelection | undefined,
-      });
-
+      const applied = result;
       return {
         ok: true,
         dryRun: false,

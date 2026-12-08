@@ -62,6 +62,8 @@ export interface ImportPreviewResult {
 }
 
 export interface ImportApplyResult extends ImportPreviewResult {
+  /** Required for a write. Only a preview issues a token. */
+  previewToken?: string;
   appliedMode?: ImportMode;
   snapshotVersion?: VersionMeta;
   totalExperiences: number;
@@ -155,6 +157,8 @@ export interface ImportDocumentRequest {
   /** If omitted or `dryRun: true`, extracts & parses without mutating store */
   mode?: ImportMode;
   dryRun?: boolean;
+  /** Token returned by the preview of this document in this workspace. */
+  previewToken?: string;
   /** Records confirmed from the preview for merge or replace. */
   selection?: ImportSelection;
 }
@@ -407,6 +411,7 @@ export interface DocumentImporterContract {
       rawText?: string;
       mode?: ImportMode;
       dryRun?: boolean;
+      previewToken?: string;
       selection?: ImportSelection;
     },
   ): Promise<ImportApplyResult>;

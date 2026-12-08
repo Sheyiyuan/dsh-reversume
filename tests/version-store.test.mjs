@@ -226,12 +226,13 @@ test("same-name imports produce separate read-only snapshots", async (t) => {
   const cwd = createWorkspace(t);
   const services = createReversumeServices();
   const store = services.resolveWorkspace(cwd);
-  const first = await services.importer.importIntoStore(store, {
-    fileName: "resume.md", rawText: "# Candidate One\n\n## 项目经历\n\n### 项目一\n- 负责开发", mode: "snapshot",
-  });
-  const second = await services.importer.importIntoStore(store, {
-    fileName: "resume.md", rawText: "# Candidate Two\n\n## 项目经历\n\n### 项目二\n- 负责测试", mode: "snapshot",
-  });
+  const snapshot = async (rawText) => {
+    const source = { fileName: "resume.md", rawText };
+    const { previewToken } = await services.importer.importIntoStore(store, source);
+    return services.importer.importIntoStore(store, { ...source, mode: "snapshot", previewToken });
+  };
+  const first = await snapshot("# Candidate One\n\n## 项目经历\n\n### 项目一\n- 负责开发");
+  const second = await snapshot("# Candidate Two\n\n## 项目经历\n\n### 项目二\n- 负责测试");
   assert.notEqual(first.snapshotVersion.id, second.snapshotVersion.id);
   assert.equal(store.readVersion(first.snapshotVersion.id).meta.readOnly, true);
   assert.equal(store.readVersion(second.snapshotVersion.id).meta.readOnly, true);

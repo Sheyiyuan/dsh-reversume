@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
-import type { ImportApplyResult, ImportMode, ImportPreviewResult, ImportSelection } from "../../shared/api-types.js";
+import type { ImportApplyResult, ImportMode, ImportSelection } from "../../shared/api-types.js";
 import { getSectionLabel } from "../../shared/schema.js";
-import { errorMessage, fileToBase64 } from "../api.js";
+import { ApiError, errorMessage, fileToBase64 } from "../api.js";
 import { useStudio } from "../context.js";
 import { Icon, Modal, TypstInline, cx } from "./ui.js";
 
@@ -50,11 +50,12 @@ export function ImportModal({
   onClose: () => void;
   onApplied: (r: ImportApplyResult) => void;
 }) {
-  const { api, workspace } = useStudio();
+  const { api } = useStudio();
   const modeGroupName = useId();
-  const [phase, setPhase] = useState<"parsing" | "ready" | "applying" | "error">("parsing");
+  const [phase, setPhase] = useState<"parsing" | "ready" | "applying" | "stale" | "error">("parsing");
   const [error, setError] = useState<string | undefined>();
-  const [preview, setPreview] = useState<ImportPreviewResult | undefined>();
+  const [preview, setPreview] = useState<ImportApplyResult | undefined>();
+  const [previewAttempt, setPreviewAttempt] = useState(0);
   const [payload, setPayload] = useState<{ contentBase64?: string; rawText?: string } | undefined>();
   const [mode, setMode] = useState<ImportMode>("merge");
   const [confirmReplace, setConfirmReplace] = useState(false);
@@ -93,7 +94,7 @@ export function ImportModal({
     return () => {
       cancelled = true;
     };
-  }, [api, file]);
+  }, [api, file, previewAttempt]);
 
   const selectable = mode !== "snapshot";
   const selection: ImportSelection = {
@@ -105,16 +106,16 @@ export function ImportModal({
   const profileEntries = Object.entries(preview?.profilePatch ?? {}).filter(
     ([k, v]) => PROFILE_LABELS[k] && typeof v === "string" && v.trim(),
   ) as Array<[string, string]>;
-  const existingExperiences = workspace?.experiences.length ?? 0;
-  const existingBullets = workspace?.bullets.length ?? 0;
+  const existingExperiences = preview?.totalExperiences ?? 0;
+  const existingBullets = preview?.totalBullets ?? 0;
   const needsReplaceConfirmation = mode === "replace" && (existingExperiences > 0 || existingBullets > 0);
   const importsProfileOnly = mode === "merge" && preview?.experiences.length === 0 && profileEntries.length > 0;
   const emptySelection = selectable && selection.experienceIds.length === 0 && !importsProfileOnly;
-  const applyBlocked = phase !== "ready" || emptySelection || (needsReplaceConfirmation && !confirmReplace);
+  const applyBlocked = phase !== "ready" || !preview?.previewToken || emptySelection || (needsReplaceConfirmation && !confirmReplace);
   const issues = preview?.issues ?? [];
 
   const apply = async () => {
-    if (!payload || applyBlocked) return;
+    if (!payload || !preview?.previewToken || applyBlocked) return;
     setPhase("applying");
     setError(undefined);
     try {
@@ -123,12 +124,13 @@ export function ImportModal({
         ...payload,
         mode,
         dryRun: false,
+        previewToken: preview.previewToken,
         ...(selectable && { selection }),
       });
       onApplied(res.result);
     } catch (err) {
       setError(errorMessage(err));
-      setPhase("ready");
+      setPhase(err instanceof ApiError && err.status === 409 ? "stale" : "ready");
     }
   };
 
@@ -188,6 +190,11 @@ export function ImportModal({
             <div className="rvs-banner rvs-banner-err" role="alert" style={{ borderRadius: 6 }}>
               <Icon name="warn" size={14} />
               <span>{error}</span>
+              {phase === "stale" && (
+                <button type="button" className="rvs-btn rvs-btn-sm" onClick={() => setPreviewAttempt((attempt) => attempt + 1)}>
+                  刷新预览
+                </button>
+              )}
             </div>
           )}
           <div className="rvs-row-wrap">

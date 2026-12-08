@@ -37,6 +37,7 @@ import {
   type VersionRevisionsResponse,
 } from "../shared/api-types.js";
 import { ReadOnlyVersionError, VersionConflictError } from "./store.js";
+import { ImportPreviewConflictError } from "./importer.js";
 import { compileSubmissionRevision, renderRevisionPdf, startsSubmission, SubmissionRevisionError } from "./version-output.js";
 
 export interface WebRouteLike {
@@ -162,7 +163,7 @@ export function registerReversumeRoutes(
         try {
           await handler(req, res);
         } catch (err) {
-          const status = err instanceof VersionConflictError || err instanceof ReadOnlyVersionError
+          const status = err instanceof VersionConflictError || err instanceof ReadOnlyVersionError || err instanceof ImportPreviewConflictError
             ? 409
             : err instanceof SubmissionRevisionError
               ? 422
@@ -390,6 +391,7 @@ export function registerReversumeRoutes(
       rawText: body.rawText,
       mode,
       dryRun: body.dryRun,
+      previewToken: body.previewToken,
       selection,
     });
 

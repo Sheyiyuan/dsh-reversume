@@ -202,7 +202,7 @@
                    - 若需调用 `reversume_write_typst` 编辑简历草稿，**必须先调用 `skill` 工具加载 `reversume-typst-author`**。默认暂存为草稿，仅在用户明确要求保存为修订时传 `publish: true`。
 
                 2. **先读盘再开口（Explore Workspace First）**：
-                   - 向用户提问前，先用 `reversume_xplib_query` 与 `reversume_jd_manage`（`action: "list"`）检查已有资料。用户提供旧简历时，用 `reversume_import_doc` 的 `dryRun: true` 预览，再请用户确认条目和导入方式。合并或重建时用 `selection` 提交确认的 ID。
+                   - 向用户提问前，先用 `reversume_xplib_query` 与 `reversume_jd_manage`（`action: "list"`）检查已有资料。用户提供旧简历时，用 `reversume_import_doc` 的 `dryRun: true` 预览，再请用户确认条目和导入方式。写入时提交同一文档及预览返回的 `previewToken`。合并或重建时同时用 `selection` 提交确认的 ID。
                    - 面试复盘使用投递记录的 `versionId` 和 `revisionId`，分别作为 `id` 和 `revisionId` 调用 `reversume_write_typst` 的 `read_revision` 操作。缺少修订或读取失败时，请用户提供实际投递的简历。
 
                 3. **岗位逆向工程 + 单回合单问题拷问（One Question at a Time）**：

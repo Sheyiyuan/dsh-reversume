@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import mammoth from "mammoth";
 import { extractText, getDocumentProxy } from "unpdf";
 import {
@@ -510,9 +510,13 @@ export function parseResumeStructuredText(rawText: string): {
 
   const experiences: ExperienceRecord[] = [];
   const bullets: BulletRecord[] = [];
+  const experienceOccurrences = new Map<string, number>();
 
   for (const entry of entries) {
-    const expId = `exp-${entry.section}-${stableShortHash(`${entry.section}:${entry.title}:${entry.period}`)}`;
+    const baseId = `exp-${entry.section}-${stableShortHash(`${entry.section}:${entry.title}:${entry.period}`)}`;
+    const occurrence = (experienceOccurrences.get(baseId) ?? 0) + 1;
+    experienceOccurrences.set(baseId, occurrence);
+    const expId = occurrence === 1 ? baseId : `${baseId}-${occurrence}`;
     const summaryText = entry.extraSummaryLines.join("；") || entry.subtitle || `${entry.title} ${entry.role}`.trim();
     for (const issue of entry.issues ?? []) issues.push({ ...issue, experienceId: expId });
 
@@ -748,7 +752,44 @@ export function extractJDKeywords(content: string): string[] {
   return deduped.slice(0, 16);
 }
 
+function bulletFacts(bullet: BulletRecord): string {
+  const { s, t, a, r } = bullet.star;
+  return JSON.stringify([bullet.expId, bullet.typstSpec, s, t, a, r, bullet.metrics ?? []]);
+}
+
+function reviewableBullets(bullets: BulletRecord[], existing: XpRecord[]): BulletRecord[] {
+  const verified = new Map(existing.flatMap((record) =>
+    record.kind === "bullet" && record.verified ? [[record.id, record] as const] : [],
+  ));
+  return bullets.map((bullet) => {
+    const facts = bulletFacts(bullet);
+    let id = bullet.id;
+    // Keep any previously confirmed wording intact when the parsed facts differ.
+    for (let variant = 0; ; variant++) {
+      const prior = verified.get(id);
+      if (!prior) return { ...bullet, id };
+      if (bulletFacts(prior) === facts) return prior;
+      id = `${bullet.id}-${stableShortHash(facts)}-${variant + 1}`;
+    }
+  });
+}
+
+export class ImportPreviewConflictError extends Error {}
+
 export class DocumentImporter implements DocumentImporterContract {
+  private readonly previewKey = randomBytes(32);
+
+  private signPreview(workspaceDir: string, preview: ImportPreviewResult, existing: XpRecord[]): string {
+    // Timestamps in parsed records are assigned on each parse. The reviewed facts and
+    // the destination library must match, including the preimage of a replacement.
+    const withoutTimestamp = ({ updatedAt: _ignored, ...record }: XpRecord) => record;
+    return createHmac("sha256", this.previewKey).update(JSON.stringify([
+      workspaceDir,
+      { ...preview, experiences: preview.experiences.map(withoutTimestamp), bullets: preview.bullets.map(withoutTimestamp) },
+      existing.map(withoutTimestamp),
+    ])).digest("hex");
+  }
+
   async extractAndParse(input: {
     filePath?: string;
     fileName?: string;
@@ -835,24 +876,35 @@ export class DocumentImporter implements DocumentImporterContract {
       rawText?: string;
       mode?: ImportMode;
       dryRun?: boolean;
+      previewToken?: string;
       selection?: ImportSelection;
     },
   ): Promise<ImportApplyResult> {
-    const preview = await this.extractAndParse(input);
+    const mode = input.dryRun ? undefined : input.mode;
+    if (mode && !input.previewToken) {
+      throw new ImportPreviewConflictError("请先预览并确认导入内容。");
+    }
+    const parsed = await this.extractAndParse(input);
+    const existing = store.readXpRecords();
+    const preview = { ...parsed, bullets: reviewableBullets(parsed.bullets, existing) };
+    const previewToken = this.signPreview(store.workspaceDir, preview, existing);
 
-    if (input.dryRun || !input.mode) {
-      const currentState = store.getState();
+    if (!mode) {
       return {
         ...preview,
-        totalExperiences: currentState.experiences.length,
-        totalBullets: currentState.bullets.length,
+        previewToken,
+        totalExperiences: existing.filter((record) => record.kind === "experience").length,
+        totalBullets: existing.filter((record) => record.kind === "bullet").length,
       };
     }
 
-    const mode = input.mode;
-    const selected = mode !== "snapshot" && input.selection !== undefined
-      ? selectImportRecords(preview, input.selection)
-      : preview;
+    if (input.previewToken !== previewToken) {
+      throw new ImportPreviewConflictError("导入文件或经历库已变化，或预览已失效。请刷新预览后重新确认。");
+    }
+    if (mode !== "snapshot" && !input.selection) {
+      throw new ImportPreviewConflictError("请提供从预览确认的经历和要点选择。");
+    }
+    const selected = mode !== "snapshot" && input.selection ? selectImportRecords(preview, input.selection) : preview;
     if (mode === "replace" && selected.experiences.length === 0) {
       throw new Error("没有可替换的经历。请先核对提取结果并选中至少一条经历。");
     }
@@ -860,12 +912,6 @@ export class DocumentImporter implements DocumentImporterContract {
 
     let snapshotVersion: ImportApplyResult["snapshotVersion"];
     const profilePatch = selected.profilePatch;
-    let appliedBullets = selected.bullets;
-    if (mode === "merge" || mode === "replace") {
-      const verified = new Map(store.queryXpLib({ verifiedOnly: true }).bullets.map((bullet) => [bullet.id, bullet]));
-      appliedBullets = selected.bullets.map((bullet) => verified.get(bullet.id) ?? bullet);
-    }
-
     if (mode === "merge") {
       if (profilePatch && Object.keys(profilePatch).length > 0) {
         const existingProfile = store.readProfile();
@@ -880,13 +926,13 @@ export class DocumentImporter implements DocumentImporterContract {
           store.saveProfile(nonEmptyPatch);
         }
       }
-      const combined: XpRecord[] = [...selected.experiences, ...appliedBullets];
+      const combined: XpRecord[] = [...selected.experiences, ...selected.bullets];
       store.upsertXpRecords(combined);
     } else if (mode === "replace") {
       if (profilePatch && Object.keys(profilePatch).length > 0) {
         store.saveProfile(profilePatch);
       }
-      const combined: XpRecord[] = [...selected.experiences, ...appliedBullets];
+      const combined: XpRecord[] = [...selected.experiences, ...selected.bullets];
       store.replaceXpRecords(combined);
     } else if (mode === "snapshot") {
       const baseId = path
@@ -916,7 +962,6 @@ export class DocumentImporter implements DocumentImporterContract {
     const updatedState = store.getState();
     return {
       ...selected,
-      bullets: appliedBullets,
       appliedMode: mode,
       ...(snapshotVersion !== undefined ? { snapshotVersion } : {}),
       totalExperiences: updatedState.experiences.length,

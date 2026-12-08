@@ -169,10 +169,16 @@ test("DocumentImporter extracts dynamically compiled PDF fixture into two-tier X
     const samplePdfPath = path.join(tmpWs, "starter-sample.pdf");
     fs.writeFileSync(samplePdfPath, compiledFixture.pdfBytes);
 
-    // 1. Merge mode on dynamically generated sample PDF
+    // 1. Merge the reviewed PDF content.
+    const preview = await services.importer.importIntoStore(store, { filePath: samplePdfPath });
     const mergeRes = await services.importer.importIntoStore(store, {
       filePath: samplePdfPath,
       mode: "merge",
+      previewToken: preview.previewToken,
+      selection: {
+        experienceIds: preview.experiences.map((entry) => entry.id),
+        bulletIds: preview.bullets.map((bullet) => bullet.id),
+      },
     });
 
     assert.equal(mergeRes.format, "pdf");
@@ -195,9 +201,11 @@ test("DocumentImporter extracts dynamically compiled PDF fixture into two-tier X
 
     // 2. Snapshot mode creates a compilable .typ snapshot without duplicating XP Lib
     const countBefore = store.readXpRecords().length;
+    const snapshotPreview = await services.importer.importIntoStore(store, { filePath: samplePdfPath });
     const snapRes = await services.importer.importIntoStore(store, {
       filePath: samplePdfPath,
       mode: "snapshot",
+      previewToken: snapshotPreview.previewToken,
     });
     assert.ok(snapRes.snapshotVersion?.id);
     assert.equal(store.readXpRecords().length, countBefore);
@@ -292,7 +300,7 @@ test("import preserves full dates, independent notes and reviewed record selecti
     assert.ok(preview.bullets.every((bullet) => !bullet.verified));
 
     const selection = { experienceIds: [video.id], bulletIds: [keep.id] };
-    const merged = await importer.importIntoStore(store, { ...source, mode: "merge", selection });
+    const merged = await importer.importIntoStore(store, { ...source, mode: "merge", selection, previewToken: preview.previewToken });
     assert.deepEqual(merged.experiences.map((entry) => entry.id), [video.id]);
     assert.deepEqual(merged.bullets.map((bullet) => bullet.id), [keep.id]);
     assert.ok(video.tags.includes("Python"));
@@ -302,26 +310,29 @@ test("import preserves full dates, independent notes and reviewed record selecti
     assert.doesNotMatch(store.queryXpLib().experiences[0].summary, /待删的第二条要点/);
 
     store.upsertXpRecords([{ ...keep, verified: true }]);
-    const reapplied = await importer.importIntoStore(store, { ...source, mode: "merge", selection });
+    const verifiedPreview = await importer.importIntoStore(store, source);
+    assert.equal(verifiedPreview.bullets.find((bullet) => bullet.id === keep.id).verified, true);
+    const reapplied = await importer.importIntoStore(store, { ...source, mode: "merge", selection, previewToken: verifiedPreview.previewToken });
     assert.equal(reapplied.bullets[0].verified, true);
     assert.equal(store.queryXpLib({ verifiedOnly: true }).bullets[0].id, keep.id);
 
     const before = store.getState();
+    const { previewToken } = await importer.importIntoStore(store, source);
     await assert.rejects(
-      importer.importIntoStore(store, { ...source, mode: "replace", selection: { experienceIds: [dataProject.id], bulletIds: [keep.id] } }),
+      importer.importIntoStore(store, { ...source, mode: "replace", previewToken, selection: { experienceIds: [dataProject.id], bulletIds: [keep.id] } }),
       /要点所属的经历未选中/,
     );
     await assert.rejects(
       importer.importIntoStore(store, { ...source, mode: "replace", rawText: "# 另一位用户\n无结构化经历" }),
-      /没有可替换的经历/,
+      /请先预览/,
     );
     await assert.rejects(
-      importer.importIntoStore(store, { ...source, mode: "replace", selection: { experienceIds: [], bulletIds: [] } }),
+      importer.importIntoStore(store, { ...source, mode: "replace", previewToken, selection: { experienceIds: [], bulletIds: [] } }),
       /没有可替换的经历/,
     );
     assert.deepEqual(store.getState(), before);
 
-    const snapshot = await importer.importIntoStore(store, { ...source, mode: "snapshot", selection });
+    const snapshot = await importer.importIntoStore(store, { ...source, mode: "snapshot", previewToken });
     assert.ok(snapshot.snapshotVersion);
     const saved = store.readVersion(snapshot.snapshotVersion.id);
     assert.ok(saved);
@@ -329,11 +340,12 @@ test("import preserves full dates, independent notes and reviewed record selecti
     assert.match(saved.typstCode, /待删的第二条要点。/);
     assert.equal(saved.typstCode.match(/整理数据并撰写运营分析/g)?.length, 1);
 
-    const original = await importer.importIntoStore(store, {
+    const originalSource = {
       fileName: "original.md",
       rawText: '# 另一位用户\n无法归类的内容 [**保留原样**] "$"',
-      mode: "snapshot",
-    });
+    };
+    const originalPreview = await importer.importIntoStore(store, originalSource);
+    const original = await importer.importIntoStore(store, { ...originalSource, mode: "snapshot", previewToken: originalPreview.previewToken });
     const rawSnapshot = store.readVersion(original.snapshotVersion.id);
     assert.match(rawSnapshot.typstCode, /提取原文/);
     assert.match(rawSnapshot.typstCode, /无法归类的内容 \[\*\*保留原样\*\*\]/);
@@ -341,6 +353,66 @@ test("import preserves full dates, independent notes and reviewed record selecti
   } finally {
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }
+});
+
+test("import rejects a missing or stale preview before writing over the library", async (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "reversume-import-review-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const { importer, resolveWorkspace } = createReversumeServices(PACKAGE_ROOT);
+  const store = resolveWorkspace(cwd);
+  const source = { filePath: path.join(cwd, "review.md") };
+  const original = [
+    "# 示例候选人",
+    "## 项目经历",
+    "### 数据项目\t数据开发\t2025.01 – 2025.07",
+    "- 在多端数据采集完成后对历史统计报表做分类校验和归档并逐条复核数据来源，累计检查 20 份。",
+    "### 数据项目\t运营分析\t2025.01 – 2025.07",
+    "- 撰写运营周报。",
+  ].join("\n");
+  fs.writeFileSync(source.filePath, original);
+  const preview = await importer.importIntoStore(store, source);
+  assert.equal(store.isInitialized(), false);
+  assert.equal(preview.experiences.length, 2);
+  assert.notEqual(preview.experiences[0].id, preview.experiences[1].id);
+  const [entry] = preview.experiences;
+  const bullet = preview.bullets.find((item) => item.expId === entry.id);
+  assert.ok(bullet);
+  const selection = { experienceIds: [entry.id], bulletIds: [bullet.id] };
+  const request = { ...source, mode: "replace", previewToken: preview.previewToken, selection };
+
+  await assert.rejects(importer.importIntoStore(store, { ...request, previewToken: undefined }), /请先预览/);
+  await assert.rejects(importer.importIntoStore(store, { ...request, selection: undefined }), /预览确认的经历和要点选择/);
+  await assert.rejects(importer.importIntoStore(resolveWorkspace(path.join(cwd, "other")), request), /预览后重新确认/);
+  assert.equal(store.isInitialized(), false);
+
+  fs.writeFileSync(source.filePath, original.replace("20 份", "21 份"));
+  const revisedPreview = await importer.importIntoStore(store, source);
+  assert.ok(revisedPreview.bullets.some((item) => item.id === bullet.id), "The change keeps the earlier IDs");
+  await assert.rejects(importer.importIntoStore(store, request), /预览后重新确认/);
+  assert.equal(store.isInitialized(), false);
+  assert.deepEqual(store.readXpRecords(), []);
+
+  const changed = await importer.importIntoStore(store, { ...request, previewToken: revisedPreview.previewToken });
+  assert.deepEqual(store.readXpRecords().filter((record) => record.kind === "experience").map((record) => record.id), [entry.id]);
+  assert.match(changed.bullets[0].typstSpec, /21\D*份/);
+  await assert.rejects(importer.importIntoStore(store, { ...request, previewToken: revisedPreview.previewToken }), /预览后重新确认/);
+  assert.equal(store.readXpRecords().length, 2);
+
+  store.upsertXpRecords([{ ...changed.bullets[0], verified: true }]);
+  fs.writeFileSync(source.filePath, original.replace("20 份", "22 份"));
+  const newerPreview = await importer.importIntoStore(store, source);
+  const newerBullet = newerPreview.bullets.find((item) => item.expId === entry.id);
+  assert.ok(newerBullet);
+  assert.notEqual(newerBullet.id, bullet.id);
+  const merged = await importer.importIntoStore(store, {
+    ...source,
+    mode: "merge",
+    previewToken: newerPreview.previewToken,
+    selection: { experienceIds: [entry.id], bulletIds: [newerBullet.id] },
+  });
+  assert.equal(merged.bullets[0].typstSpec, newerBullet.typstSpec);
+  assert.equal(merged.bullets[0].verified, false);
+  assert.match(store.queryXpLib({ verifiedOnly: true }).bullets[0].typstSpec, /21\D*份/);
 });
 
 test("HTTP API routes (/dsh-reversume/api/*) end-to-end lifecycle", async () => {
@@ -392,6 +464,26 @@ test("HTTP API routes (/dsh-reversume/api/*) end-to-end lifecycle", async () => 
     const stateJson = await stateRes.json();
     assert.equal(stateJson.ok, true);
     assert.equal(stateJson.activeVersionId, starterId);
+
+    const sendImport = (input) => fetch(`${base}/import`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cwd: path.join(tmpWs, "import"), ...input }),
+    });
+    const imported = { fileName: "review.md", rawText: "## 项目经历\n### 示例项目\n- 测试数据。" };
+    const importPreviewResponse = await sendImport({ ...imported, dryRun: true });
+    assert.equal(importPreviewResponse.status, 200);
+    const { result: importPreview } = await importPreviewResponse.json();
+    const importRequest = {
+      ...imported,
+      mode: "replace",
+      previewToken: importPreview.previewToken,
+      selection: { experienceIds: [importPreview.experiences[0].id], bulletIds: [importPreview.bullets[0].id] },
+    };
+    assert.equal((await sendImport({ ...importRequest, rawText: imported.rawText + " 修改。" })).status, 409);
+    const confirmedImport = await sendImport(importRequest);
+    assert.equal(confirmedImport.status, 200);
+    assert.equal((await confirmedImport.json()).result.bullets[0].typstSpec, importPreview.bullets[0].typstSpec);
 
     // 3. POST /jds/save (protected pool)
     const jdRes = await fetch(`${base}/jds/save`, {
