@@ -5,3 +5,5 @@ dist/
 *.tsbuildinfo
 .DS_Store
 .reversume-test/
+.agents/mcp_config.json
+
