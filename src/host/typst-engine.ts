@@ -21,6 +21,7 @@ import type {
 const execFileAsync = promisify(execFile);
 
 const LOCAL_TYPST_BIN = path.join(os.homedir(), ".local", "bin", "typst");
+const TEMPLATE_FILES = ["style.typ", "fontawesome.typ"];
 
 function inferChineseFixHint(message: string, sourceLine?: string): string | undefined {
   const msg = message.toLowerCase();
@@ -351,50 +352,41 @@ export class TypstEngine implements TypstEngineContract {
   readonly packageRoot: string;
   readonly fontsDir: string;
   readonly typstAssetsDir: string;
-  private readonly stagingRoot: string;
-  private readonly stagingEntryDir: string;
-  private compiler: NodeCompiler | null = null;
 
   constructor(packageRoot: string) {
     this.packageRoot = path.resolve(packageRoot);
     this.fontsDir = path.join(this.packageRoot, "assets", "fonts");
     this.typstAssetsDir = path.join(this.packageRoot, "assets", "typst");
-    this.stagingRoot = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-reversume-typst-"));
-    this.stagingEntryDir = path.join(this.stagingRoot, "versions");
-    this.prepareStagingLayout();
   }
 
-  private prepareStagingLayout(): void {
+  private prepareStagingLayout(root: string, entryDir: string, workspaceDir?: string): void {
     const dirs = [
-      this.stagingRoot,
-      this.stagingEntryDir,
-      path.join(this.stagingRoot, "assets"),
-      path.join(this.stagingEntryDir, "assets"),
+      root,
+      entryDir,
+      path.join(root, "assets"),
+      path.join(entryDir, "assets"),
     ];
-    for (const d of dirs) {
-      fs.mkdirSync(d, { recursive: true });
+    for (const dir of dirs) {
+      fs.mkdirSync(dir, { recursive: true });
     }
 
-    for (const fileName of ["style.typ", "fontawesome.typ"]) {
+    for (const fileName of TEMPLATE_FILES) {
       const src = path.join(this.typstAssetsDir, fileName);
       if (!fs.existsSync(src)) continue;
       const content = fs.readFileSync(src);
-      // Stage in `versions/`, `assets/`, `versions/assets/`, and root so any relative `#import` resolves cleanly!
-      fs.writeFileSync(path.join(this.stagingEntryDir, fileName), content);
-      fs.writeFileSync(path.join(this.stagingRoot, fileName), content);
-      fs.writeFileSync(path.join(this.stagingRoot, "assets", fileName), content);
-      fs.writeFileSync(path.join(this.stagingEntryDir, "assets", fileName), content);
+      for (const dir of dirs) {
+        fs.writeFileSync(path.join(dir, fileName), content);
+      }
     }
+
+    if (workspaceDir) this.stageWorkspaceAssets(path.resolve(workspaceDir), entryDir);
   }
 
-  private getCompiler(): NodeCompiler {
-    if (!this.compiler) {
-      this.compiler = NodeCompiler.create({
-        workspace: this.stagingRoot,
-        fontArgs: fs.existsSync(this.fontsDir) ? [{ fontPaths: [this.fontsDir] }] : [],
-      });
-    }
-    return this.compiler;
+  private getCompiler(root: string): NodeCompiler {
+    return NodeCompiler.create({
+      workspace: root,
+      fontArgs: fs.existsSync(this.fontsDir) ? [{ fontPaths: [this.fontsDir] }] : [],
+    });
   }
 
   async compile(typstCode: string, opts?: TypstCompileOptions): Promise<CompileReport> {
@@ -420,26 +412,18 @@ export class TypstEngine implements TypstEngineContract {
       };
     }
 
-    // Ensure latest `style.typ` & `fontawesome.typ` are present in staging
-    this.prepareStagingLayout();
-
     const sourceLines = effectiveCode.split(/\r?\n/);
     const visualCfg = parseVisualConfig(effectiveCode);
     const marginYPt = visualCfg.marginYCm * 28.3464567;
 
+    // Both compilers resolve includes from a directory private to this request.
+    const stagingRoot = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-reversume-typst-"));
+    const entryDir = path.join(stagingRoot, "versions");
+    const mainFilePath = path.join(entryDir, "main.typ");
     try {
-      const compiler = this.getCompiler();
+      this.prepareStagingLayout(stagingRoot, entryDir, opts?.workspaceDir);
+      const compiler = this.getCompiler(stagingRoot);
       compiler.evictCache(10);
-
-      // If workspaceDir has user assets (e.g., avatar image), stage symlinks safely
-      if (opts?.workspaceDir && fs.existsSync(opts.workspaceDir)) {
-        this.stageWorkspaceAssets(opts.workspaceDir);
-      }
-
-      const mainFilePath = path.join(
-        this.stagingEntryDir,
-        `entry_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.typ`,
-      );
       compiler.mapShadow(mainFilePath, Buffer.from(effectiveCode, "utf8"));
 
       try {
@@ -547,60 +531,65 @@ export class TypstEngine implements TypstEngineContract {
         }
       }
     } catch (nativeErr) {
-      return this.compileViaCliFallback(effectiveCode, marginYPt, compiledAt, opts, nativeErr);
+      return await this.compileViaCliFallback(effectiveCode, stagingRoot, mainFilePath, marginYPt, compiledAt, opts, nativeErr);
+    } finally {
+      fs.rmSync(stagingRoot, { recursive: true, force: true });
     }
   }
 
-  private stageWorkspaceAssets(workspaceDir: string): void {
-    try {
-      for (const sub of ["image", "images", "assets"]) {
-        const candidate = path.join(workspaceDir, sub);
-        if (!fs.existsSync(candidate) || !fs.statSync(candidate).isDirectory()) continue;
-        const dest = path.join(this.stagingEntryDir, sub);
-        if (!fs.existsSync(dest)) {
-          fs.symlinkSync(candidate, dest, "dir");
-        }
+  private stageWorkspaceAssets(workspaceDir: string, entryDir: string): void {
+    for (const dir of ["image", "images"]) {
+      const source = path.join(workspaceDir, dir);
+      if (fs.statSync(source, { throwIfNoEntry: false })?.isDirectory()) {
+        fs.symlinkSync(source, path.join(entryDir, dir), "junction");
       }
-    } catch {
-      // Ignore symlink errors
+    }
+
+    const assets = path.join(workspaceDir, "assets");
+    if (!fs.statSync(assets, { throwIfNoEntry: false })?.isDirectory()) return;
+    for (const fileName of fs.readdirSync(assets)) {
+      const source = path.join(assets, fileName);
+      const dest = path.join(entryDir, "assets", fileName);
+      if (fs.existsSync(dest)) continue;
+      const stat = fs.statSync(source, { throwIfNoEntry: false });
+      if (stat?.isDirectory()) {
+        fs.symlinkSync(source, dest, "junction");
+      } else if (stat?.isFile()) {
+        if (process.platform === "win32") fs.copyFileSync(source, dest);
+        else fs.symlinkSync(source, dest, "file");
+      }
     }
   }
 
   private async compileViaCliFallback(
     typstCode: string,
+    root: string,
+    entryPath: string,
     marginYPt: number,
     compiledAt: string,
     opts?: TypstCompileOptions,
     priorErr?: unknown,
   ): Promise<CompileReport> {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "reversume-cli-"));
     try {
-      for (const fileName of ["style.typ", "fontawesome.typ"]) {
-        const src = path.join(this.typstAssetsDir, fileName);
-        if (fs.existsSync(src)) {
-          fs.copyFileSync(src, path.join(tmpDir, fileName));
-        }
-      }
-      const normalized = normalizeStyleImports(typstCode);
-      const entryPath = path.join(tmpDir, "main.typ");
-      fs.writeFileSync(entryPath, normalized, "utf8");
+      fs.writeFileSync(entryPath, typstCode, { mode: 0o600 });
 
       const bin = process.env.TYPST_BIN || (fs.existsSync(LOCAL_TYPST_BIN) ? LOCAL_TYPST_BIN : "typst");
-      const svgPattern = path.join(tmpDir, "page-{p}.svg");
-      const pdfPath = path.join(tmpDir, "out.pdf");
+      const svgPattern = path.join(root, "page-{p}.svg");
+      const pdfPath = path.join(root, "out.pdf");
 
       const fontArgs = fs.existsSync(this.fontsDir) ? ["--font-path", this.fontsDir] : [];
-      await execFileAsync(bin, ["compile", ...fontArgs, entryPath, svgPattern]);
+      const args = ["compile", "--root", root, ...fontArgs, entryPath];
+      await execFileAsync(bin, [...args, svgPattern]);
       if (opts?.includePdf !== false) {
-        await execFileAsync(bin, ["compile", ...fontArgs, entryPath, pdfPath]);
+        await execFileAsync(bin, [...args, pdfPath]);
       }
 
       const svgFiles = fs
-        .readdirSync(tmpDir)
+        .readdirSync(root)
         .filter((f) => /^page-\d+\.svg$/.test(f))
         .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
       if (svgFiles.length === 0) throw new Error("Typst CLI 未生成页面预览。");
-      const pages = svgFiles.map((f) => splitAndMeasureTypstSvg(fs.readFileSync(path.join(tmpDir, f), "utf8"), 1));
+      const pages = svgFiles.map((f) => splitAndMeasureTypstSvg(fs.readFileSync(path.join(root, f), "utf8"), 1));
       const svgs = pages.flatMap((page) => page.svgs);
       const pageCount = svgFiles.length;
       const pageHeightsPt = pages.flatMap((page) => page.pageHeightsPt);
@@ -647,8 +636,6 @@ export class TypstEngine implements TypstEngineContract {
           },
         ],
       };
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   }
 
@@ -660,7 +647,7 @@ export class TypstEngine implements TypstEngineContract {
       [`${safeId}.typ`]: strToU8(rewrittenTyp),
     };
 
-    for (const assetName of ["style.typ", "fontawesome.typ"]) {
+    for (const assetName of TEMPLATE_FILES) {
       const assetPath = path.join(this.typstAssetsDir, assetName);
       if (fs.existsSync(assetPath)) {
         files[assetName] = new Uint8Array(fs.readFileSync(assetPath));
