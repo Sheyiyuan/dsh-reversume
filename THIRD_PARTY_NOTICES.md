@@ -69,12 +69,13 @@
 | `react` | `^18.3.1` (`18.3.1`) | 前端 UI 框架（构建期类型/JSX 转换，运行期由 DSH Web 宿主提供） | <https://github.com/facebook/react> | `MIT` | `Copyright (c) Facebook, Inc. and its affiliates.` |
 | `react-dom` | `^18.3.1` (`18.3.1`) | 前端 DOM 渲染器（运行期由 DSH Web 宿主提供） | <https://github.com/facebook/react> | `MIT` | `Copyright (c) Facebook, Inc. and its affiliates.` |
 
-### 3.3 构建与类型检查工具 (`package.json` → `devDependencies`)
+### 3.3 构建、类型检查与测试工具 (`package.json` → `devDependencies`)
 
-以下工具仅用于本地开发期的 TypeScript 类型检查与打包构建（注：`react` 与 `react-dom` 同时列于 `devDependencies` 供本地构建与测试使用，声明见 3.2 节）：
+以下工具用于 TypeScript 类型检查、打包构建和组件测试。`react` 与 `react-dom` 的声明见 3.2 节。
 
 | 包名 | 声明版本 / 锁定解析版本 | 用途 | 代码仓库 | 许可证 | 版权声明（摘自 `node_modules/<pkg>/LICENSE*`） |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| `@mixmark-io/domino` | `2.2.0` | React 组件回归测试的 DOM 环境 | <https://github.com/mixmark-io/domino> | `BSD-2-Clause` | `Copyright (c) 2011 The Mozilla Foundation.` |
 | `esbuild`（含 `@esbuild/linux-x64`） | `^0.25.0` (`0.25.12`) | 前后端 Bundle 打包器 | <https://github.com/evanw/esbuild> | `MIT` | `Copyright (c) 2020 Evan Wallace` |
 | `typescript` | `^5.7.3` (`5.9.3`) | 静态类型检查 (`tsc --noEmit`) | <https://github.com/microsoft/TypeScript> | `Apache-2.0` | `Copyright (c) Microsoft Corporation. All rights reserved.` |
 | `@types/node` | `^22.13.0` (`22.20.2`) | Node.js 类型定义 | <https://github.com/DefinitelyTyped/DefinitelyTyped> | `MIT` | `Copyright (c) Microsoft Corporation.` |

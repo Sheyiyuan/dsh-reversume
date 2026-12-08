@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import {
   EDITOR_SNIPPET_TEMPLATES,
   UI_PLACEHOLDERS,
@@ -19,6 +19,8 @@ import { XpPicker } from "./XpPicker.js";
 
 const NEW_ENTRY = EDITOR_SNIPPET_TEMPLATES.newEntry;
 const NEW_SECTION = EDITOR_SNIPPET_TEMPLATES.newSection;
+type PendingEdit = { current: (() => void) | undefined };
+const PendingCardEdits = createContext<Set<PendingEdit> | null>(null);
 
 function blankFields(): CventryFields {
   return { tl: "", tm: "", tr: "", bl: "", bm: "", br: "", bullets: [], extraLines: [] };
@@ -51,6 +53,29 @@ export function CardEditor({ code, onChange, experiences, bullets, commitImmedia
   const codeRef = useRef(code);
   codeRef.current = code;
   const [picker, setPicker] = useState<PickerTarget | null>(null);
+  const [pendingEdits] = useState(() => new Set<PendingEdit>());
+
+  useLayoutEffect(() => {
+    const flushPending = () => pendingEdits.forEach((edit) => edit.current?.());
+    const flushWhenHidden = () => {
+      if (document.visibilityState === "hidden") flushPending();
+    };
+    // Commit card inputs before the workspace checks whether the draft needs backing up.
+    document.addEventListener("visibilitychange", flushWhenHidden, true);
+    window.addEventListener("beforeunload", flushPending, true);
+    return () => {
+      document.removeEventListener("visibilitychange", flushWhenHidden, true);
+      window.removeEventListener("beforeunload", flushPending, true);
+      flushPending();
+    };
+  }, [pendingEdits]);
+
+  const changeCode = (next: string) => {
+    if (next === codeRef.current) return;
+    // A card action can flush a pending field and edit the source before the next render.
+    codeRef.current = next;
+    onChange(next);
+  };
 
   const replace = (index: number, raw: string) => {
     const latest = codeRef.current;
@@ -60,14 +85,19 @@ export function CardEditor({ code, onChange, experiences, bullets, commitImmedia
     } catch {
       return;
     }
-    if (next !== latest) onChange(next);
+    changeCode(next);
   };
 
   const insertAfter = (index: number, snippet: string) => {
     const latest = codeRef.current;
     const b = parseTypstBlocks(latest)[index];
     const at = b ? b.end : latest.length;
-    onChange(`${latest.slice(0, at)}\n\n${snippet}${latest.slice(at)}`);
+    changeCode(`${latest.slice(0, at)}\n\n${snippet}${latest.slice(at)}`);
+  };
+
+  const duplicate = (index: number) => {
+    const block = parseTypstBlocks(codeRef.current)[index];
+    if (block?.kind === "cventry") insertAfter(index, block.raw);
   };
 
   const remove = (index: number) => {
@@ -76,15 +106,15 @@ export function CardEditor({ code, onChange, experiences, bullets, commitImmedia
     if (!b) return;
     const head = latest.slice(0, b.start).replace(/\s*$/, "");
     const tail = latest.slice(b.end).replace(/^\s*/, "");
-    onChange(tail ? `${head}\n\n${tail}` : `${head}\n`);
+    changeCode(tail ? `${head}\n\n${tail}` : `${head}\n`);
   };
 
   const swap = (i: number, j: number) => {
     const latest = codeRef.current;
     const list = parseTypstBlocks(latest);
     const [a, b] = i < j ? [list[i], list[j]] : [list[j], list[i]];
-    if (!a || !b) return;
-    onChange(latest.slice(0, a.start) + b.raw + latest.slice(a.end, b.start) + a.raw + latest.slice(b.end));
+    if (a?.kind !== "cventry" || b?.kind !== "cventry" || a.sectionTitle !== b.sectionTitle) return;
+    changeCode(latest.slice(0, a.start) + b.raw + latest.slice(a.end, b.start) + a.raw + latest.slice(b.end));
   };
 
   const neighbour = (index: number, dir: -1 | 1): number | undefined => {
@@ -110,7 +140,7 @@ export function CardEditor({ code, onChange, experiences, bullets, commitImmedia
     const list = [...fields.bullets];
     if (picker.bulletIndex !== undefined && picker.bulletIndex < list.length) list[picker.bulletIndex] = text;
     else list.push(text);
-    onChange(replaceTypstBlock(latest, picker.blockIndex, buildCventryCode({ ...fields, bullets: list })));
+    changeCode(replaceTypstBlock(latest, picker.blockIndex, buildCventryCode({ ...fields, bullets: list })));
     setPicker(null);
   };
 
@@ -128,7 +158,7 @@ export function CardEditor({ code, onChange, experiences, bullets, commitImmedia
           <button
             type="button"
             className="rvs-btn"
-            onClick={() => onChange(`${code.replace(/\s*$/, "")}\n\n${NEW_SECTION}\n\n${NEW_ENTRY}\n`)}
+            onClick={() => changeCode(`${codeRef.current.replace(/\s*$/, "")}\n\n${NEW_SECTION}\n\n${NEW_ENTRY}\n`)}
           >
             <Icon name="plus" /> 新建模块与经历
           </button>
@@ -138,7 +168,7 @@ export function CardEditor({ code, onChange, experiences, bullets, commitImmedia
   }
 
   return (
-    <>
+    <PendingCardEdits.Provider value={pendingEdits}>
       <div className="rvs-cards rvs-scroll">
         {blocks.map((block) => {
           if (block.kind === "heading") {
@@ -163,7 +193,7 @@ export function CardEditor({ code, onChange, experiences, bullets, commitImmedia
                 onCommit={(raw) => replace(block.index, raw)}
                 commitImmediately={commitImmediately}
                 onRemove={() => remove(block.index)}
-                onDuplicate={() => insertAfter(block.index, block.raw)}
+                onDuplicate={() => duplicate(block.index)}
                 onMoveUp={up === undefined ? undefined : () => swap(block.index, up)}
                 onMoveDown={down === undefined ? undefined : () => swap(block.index, down)}
                 onPick={(bulletIndex, hint) => setPicker({ blockIndex: block.index, bulletIndex, hint })}
@@ -200,17 +230,19 @@ export function CardEditor({ code, onChange, experiences, bullets, commitImmedia
           onClose={() => setPicker(null)}
         />
       )}
-    </>
+    </PendingCardEdits.Provider>
   );
 }
 
 /* --------------------------------------------------------------- pieces */
 
 function useDraft<T>(source: T, serialize: (v: T) => string, onCommit: (raw: string) => void, delay = 240) {
+  const pendingEdits = useContext(PendingCardEdits);
   const [draft, setDraft] = useState(source);
   const editing = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const pending = useRef<T | null>(null);
+  const pendingEdit = useRef<() => void>();
   const commitRef = useRef(onCommit);
   commitRef.current = onCommit;
   const sourceKey = serialize(source);
@@ -220,16 +252,21 @@ function useDraft<T>(source: T, serialize: (v: T) => string, onCommit: (raw: str
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourceKey]);
 
-  useEffect(() => () => clearTimeout(timer.current), []);
+  useEffect(() => () => {
+    clearTimeout(timer.current);
+    pendingEdits?.delete(pendingEdit);
+  }, [pendingEdits]);
 
   const flush = () => {
     clearTimeout(timer.current);
+    pendingEdits?.delete(pendingEdit);
     if (pending.current !== null) {
       const raw = serialize(pending.current);
       pending.current = null;
       commitRef.current(raw);
     }
   };
+  pendingEdit.current = flush;
 
   const update = (next: T) => {
     editing.current = true;
@@ -240,13 +277,18 @@ function useDraft<T>(source: T, serialize: (v: T) => string, onCommit: (raw: str
       return;
     }
     clearTimeout(timer.current);
+    pendingEdits?.add(pendingEdit);
     timer.current = setTimeout(flush, delay);
+  };
+
+  const finish = () => {
+    flush();
+    editing.current = false;
   };
 
   const onBlurCapture = (e: FocusEvent<HTMLElement>) => {
     if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-    flush();
-    editing.current = false;
+    finish();
     setDraft(source);
   };
 
@@ -258,7 +300,7 @@ function useDraft<T>(source: T, serialize: (v: T) => string, onCommit: (raw: str
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") flush();
   };
 
-  return { draft, update, flush, onBlurCapture, onFocusCapture, onKeyDownCapture };
+  return { draft, update, flush, finish, onBlurCapture, onFocusCapture, onKeyDownCapture };
 }
 
 function HeadingRow({
@@ -335,7 +377,7 @@ function CventryCard({
   libraryCount: number;
 }) {
   const source = block.cventry ?? blankFields();
-  const { draft, update, flush, onBlurCapture, onFocusCapture, onKeyDownCapture } = useDraft<CventryFields>(
+  const { draft, update, flush, finish, onBlurCapture, onFocusCapture, onKeyDownCapture } = useDraft<CventryFields>(
     source,
     (f) => buildCventryCode(f),
     onCommit,
@@ -366,11 +408,7 @@ function CventryCard({
         onCommit={onCommit}
         commitImmediately={commitImmediately}
         onRemove={onRemove}
-        extraAction={
-          <button type="button" className="rvs-btn rvs-btn-sm rvs-btn-ghost" onClick={() => setRaw(false)}>
-            <Icon name="cards" size={12} /> 表单
-          </button>
-        }
+        onEditForm={() => setRaw(false)}
       />
     );
   }
@@ -383,16 +421,16 @@ function CventryCard({
           L{block.startLine}–{block.endLine}
         </span>
         <div className="rvs-card-actions">
-          <button type="button" className="rvs-icon-btn rvs-icon-btn-sm" title="上移" disabled={!onMoveUp} onClick={() => { flush(); onMoveUp?.(); }}>
+          <button type="button" className="rvs-icon-btn rvs-icon-btn-sm" title="上移" disabled={!onMoveUp} onClick={() => { finish(); onMoveUp?.(); }}>
             <Icon name="up" size={12} />
           </button>
-          <button type="button" className="rvs-icon-btn rvs-icon-btn-sm" title="下移" disabled={!onMoveDown} onClick={() => { flush(); onMoveDown?.(); }}>
+          <button type="button" className="rvs-icon-btn rvs-icon-btn-sm" title="下移" disabled={!onMoveDown} onClick={() => { finish(); onMoveDown?.(); }}>
             <Icon name="down" size={12} />
           </button>
           <button type="button" className="rvs-icon-btn rvs-icon-btn-sm" title="复制一份" onClick={() => { flush(); onDuplicate(); }}>
             <Icon name="copy" size={12} />
           </button>
-          <button type="button" className="rvs-icon-btn rvs-icon-btn-sm" title="以源码编辑此卡片" onClick={() => { flush(); setRaw(true); }}>
+          <button type="button" className="rvs-icon-btn rvs-icon-btn-sm" title="以源码编辑此卡片" onClick={() => { finish(); setRaw(true); }}>
             <Icon name="code" size={12} />
           </button>
           <button
@@ -519,16 +557,16 @@ function RawCard({
   onCommit,
   commitImmediately,
   onRemove,
-  extraAction,
+  onEditForm,
 }: {
   block: TypstBlock;
   label?: string;
   onCommit: (raw: string) => void;
   commitImmediately?: boolean;
   onRemove?: () => void;
-  extraAction?: ReactNode;
+  onEditForm?: () => void;
 }) {
-  const { draft, update, onBlurCapture, onFocusCapture, onKeyDownCapture } = useDraft(
+  const { draft, update, finish, onBlurCapture, onFocusCapture, onKeyDownCapture } = useDraft(
     block.raw, (s) => s, onCommit, commitImmediately ? 0 : 400,
   );
   const [open, setOpen] = useState(block.kind !== "header");
@@ -543,7 +581,11 @@ function RawCard({
           L{block.startLine}–{block.endLine}
         </span>
         <div className="rvs-card-actions">
-          {extraAction}
+          {onEditForm && (
+            <button type="button" className="rvs-btn rvs-btn-sm rvs-btn-ghost" onClick={() => { finish(); onEditForm(); }}>
+              <Icon name="cards" size={12} /> 表单
+            </button>
+          )}
           <button type="button" className="rvs-icon-btn rvs-icon-btn-sm" title={open ? "收起" : "展开"} onClick={() => setOpen(!open)}>
             <Icon name="chevron" size={12} className={open ? undefined : "rvs-rot"} />
           </button>
