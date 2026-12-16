@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-08T03:33:06Z",
-  "updated_at": "2026-12-08T12:12:53Z",
+  "updated_at": "2026-12-16T12:16:02Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -176,9 +176,9 @@
     },
     "package.json": {
       "role": "index",
-      "sha256": "4e6dcc700f8b5f266887b673ba5ed1b37921896fd9547e7ad238f9e080795cf8",
+      "sha256": "b4534767e8c675a252839fd8c72c4306a94598c1bdb274264696f1d51db6a270",
       "size": 2047,
-      "normalized_sha256": "4e6dcc700f8b5f266887b673ba5ed1b37921896fd9547e7ad238f9e080795cf8"
+      "normalized_sha256": "b4534767e8c675a252839fd8c72c4306a94598c1bdb274264696f1d51db6a270"
     },
     "pnpm-lock.yaml": {
       "role": "observe",
